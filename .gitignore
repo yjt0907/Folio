@@ -1,0 +1,23 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+*.local.json
+
+# Build & dependencies
+node_modules/
+dist/
+build/
+target/
+bin/
+obj/
+*.log
