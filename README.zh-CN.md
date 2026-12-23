@@ -2,82 +2,79 @@
 
 [English](README.md) | 简体中文
 
-面向 Windows PowerShell 7 与远程 SSH 会话的轻量级、**lazygit 风格**终端文件工作台。
-
-基于 Go + [Bubble Tea](https://github.com/charmbracelet/bubbletea) + [Lip Gloss](https://github.com/charmbracelet/lipgloss) 构建，毫秒级启动，可自适应电脑宽屏、平板分屏与手机 Termux SSH 窄屏，将日常 Windows 文件浏览、预览、备注与整理变为顺手的单键操作。
-
-> 本项目基于 **Gemini Helium XHigh** 开发。
+基于 Go（[Bubble Tea](https://github.com/charmbracelet/bubbletea) + [Lip Gloss](https://github.com/charmbracelet/lipgloss)）的轻量级、键盘驱动多栏终端文件管理器。
 
 ## 核心特性
 
-- **lazygit 风格多面板界面**：标题嵌入圆角边框（`[1] 书签`、`[2] 文件列表`、`[3] 预览`），聚焦状态一目了然，透明背景自然融入终端主题，并支持 3 / 2 / 1 栏响应式布局。
-- **零错位排版**：默认使用纯单宽 Unicode 几何符号（按 `i` 可切换 Nerd Font 模式），避免 Windows Terminal 与 Termux 中因 CJK 或 Emoji 宽字符导致边框错位。
-- **智能预览与全屏阅读器**：
-  - **Markdown (`.md`)**：基于 `glamour` 的终端原生渲染；进入全屏阅读时自动按全屏宽度重新排版
-  - **代码与纯文本 (`.txt` / `.log` 等)**：基于 `chroma` 的语法高亮与按视口宽度的 ANSI/宽字符软换行，纯文本在 `preview_max_bytes` 限制内完整显示
-  - **PDF (`.pdf`) 与 Office (`.docx`、`.xlsx`、`.pptx`)**：纯 Go 文本提取，终端内可直接速览阅读
-  - **压缩包 (`.zip`、`.tar.gz`)**：无需解压即可查看内部条目列表
-  - **Windows 快捷方式 (`.lnk`)**：纯 Go 二进制解析真实目标与断链状态；移动/重命名仅作用于 `.lnk` 本身
-  - **图片**：显示尺寸与格式等元信息
-- **顺手滚动与鼠标支持**：启用终端鼠标/触控滚轮事件，在预览栏与全屏阅读器可直接滑动或按 `J`/`K` 滚动，并实时显示滚动百分比（按住 `Shift` 可正常拖选复制文本）。
-- **SSH 场景感知**：自动检测 `SSH_CONNECTION` / `SSH_TTY`，避免在远端宿主机误弹桌面窗口，并提供 `c` 一键复制可直接执行的 `scp` 拉取命令。
-- **文件备注与书签（SQLite WAL）**：支持多行备注，并基于 NTFS FileID（`GetFileInformationByHandle`）在重命名/移动后自动跟随；侧栏集成收藏书签、本地磁盘与最近访问。
-- **安全的 Windows 文件操作**：支持新建文件夹、重命名、空格多选、跨盘切换、剪切移动（`x` → `p` 或 `m`）以及带二次确认的移入回收站（`d`）。
-- **PowerShell 7 目录联动**：按 `q` 退出时自动将外层 PowerShell 切换至最后浏览的目录（按 `Q` 退出则保持原目录）。
-- **5 套内置配色主题**：默认 Catppuccin Mocha，另含 Tokyo Night、Dracula、Nord、Gruvbox，按 `t` 可实时预览切换。
+- **响应式多栏界面**：包含书签、文件列表、预览三栏，根据终端宽度在 3 / 2 / 1 栏间自动切换，适配桌面与 Termux/SSH 窄屏。默认使用单宽 Unicode 符号，按 `i` 可切换 Nerd Font 图标。
+- **内置预览与全屏阅读**：支持 Markdown 渲染（`glamour`）、代码与文本高亮（`chroma`）、PDF 与 Office（`.docx`、`.xlsx`、`.pptx`）文本提取、压缩包（`.zip`、`.tar.gz`）目录查看、图片元信息及 Windows `.lnk` 目标解析。
+- **备注与书签**：使用纯 Go SQLite（WAL）本地存储书签、最近访问和多行文件备注；Windows 下基于 NTFS FileID 在重命名/移动后保持备注关联。
+- **Shell 与 SSH 集成**：通过 `--cwd-file` 在退出时写入最后所在目录，供外层 Shell 切换目录（`q` 同步，`Q` 保持原目录）；自动检测 `SSH_CONNECTION` / `SSH_CLIENT` / `SSH_TTY`，抑制远端弹窗并提供 `scp` 命令复制（`c`）。
+- **主题与检索**：支持实时模糊筛选（`/`）、多选（`Space`）、鼠标滚轮滚动及 5 套内置配色主题（`catppuccin`、`tokyonight`、`dracula`、`nord`、`gruvbox`）。
+
+## 平台支持现状
+
+| 能力 | Windows | Linux / macOS |
+| --- | --- | --- |
+| 浏览、筛选、预览、书签、`--cwd-file`、SSH 检测 | 支持 | 支持 |
+| 删除文件（`d`） | 移入回收站（需确认） | **直接永久删除**（`os.RemoveAll`） |
+| 重命名/移动后备注跟随 | 支持（NTFS FileID） | 待实现 |
+| 默认程序打开（`o`）/ 剪贴板（`c`、`y`） | 支持 | 待实现 |
+| 切盘（`:`）/ `.lnk` 解析 | 支持 | 仅返回 `/` / 不适用 |
 
 ## 快速开始
 
-### 环境要求
+需要 **Go 1.27.5+**（纯 Go SQLite，无需 CGO 工具链）。
 
-- Go 1.22+（纯 Go SQLite，无需安装 C/GCC 工具链）
-- Windows 10/11 + PowerShell 7（兼容 OpenSSH / Termux 远程连接）
+```sh
+# 编译
+go build -o folio ./cmd/folio
 
-### 编译并安装到 PowerShell 7
-
-```powershell
-# 编译安装 folio.exe 并配置 PowerShell 7 退出联动目录函数
-pwsh -File .\scripts\install-pwsh.ps1
-
-# 重新加载 Profile
-. $PROFILE
-
-# 在当前目录启动 Folio
-folio
-```
-
-### 不安装直接运行
-
-```powershell
+# 或直接运行
 go run ./cmd/folio
 ```
 
-## 快捷键说明
+### Shell 目录联动
+
+退出目录同步通过 `--cwd-file <path>` 实现，可在任意 Shell 中封装函数：
+
+```powershell
+# PowerShell：编译安装并配置 Profile 函数
+pwsh -File .\scripts\install-pwsh.ps1
+. $PROFILE
+```
+
+Bash/Zsh 专用安装脚本计划后续补充，目前可直接通过 Shell 函数调用 `--cwd-file`。
+
+### 命令行参数
+
+```text
+folio [--cwd-file <path>] [--theme <name>] [--ssh-host <alias>] [--version] [directory]
+```
+
+## 常用快捷键
 
 | 快捷键 | 功能 |
-|---|---|
-| `↑/↓` 或 `j/k` | 移动光标（`g`/`G` 跳转首尾，`PgUp`/`PgDn` 半页滚动） |
-| `J/K` 或鼠标滚轮 | 直接上下滚动预览或阅读器（无需先切换面板焦点） |
-| `Enter` / `→` / `l` | 进入文件夹 / 跟随文件夹 `.lnk` / 打开全屏阅读器 |
-| `←` / `h` / `Backspace` | 返回上级目录（在盘符根目录再按一次打开切盘弹窗） |
-| `:` / `\` | 切换磁盘（`C:\`、`D:\` 等）或输入任意路径直达 |
-| `Tab` / `1` `2` `3` | 切换面板焦点（窄屏下 `1` 打开书签与磁盘浮层） |
-| `/` | 实时模糊筛选（`Enter` 锁定，`Esc` 清除） |
-| `Space` | 切换多选标记 |
-| `n` | 添加或编辑当前项备注（`Ctrl+S` 保存，清空即删除） |
-| `b` | 收藏 / 取消收藏当前目录 |
-| `a` / `r` | 新建文件夹 / 重命名 |
-| `x` → `p` / `m` | 标记移动并在目标目录粘贴 / 按路径移动 |
-| `d` | 移入 Windows 回收站（带二次确认） |
-| `o` / `c` / `y` | 默认程序打开 / 复制 `scp` 命令 / 复制完整路径 |
-| `s` / `S` / `.` | 切换排序字段 / 反转升降序 / 显隐隐藏文件 |
-| `t` / `i` / `R` | 主题实时预览切换 / 切换图标模式 / 刷新目录 |
-| `?` | 打开完整快捷键速查表 |
-| `q` / `Q` | 退出（同步目录到 PowerShell / 保持原目录） |
+| --- | --- |
+| `j`/`k`、`↑`/`↓` | 移动光标（`g`/`G` 首尾，`PgUp`/`PgDn` 半页） |
+| `J`/`K`、鼠标滚轮 | 滚动预览或全屏阅读器 |
+| `Enter`、`→`、`l` | 进入目录 / 打开全屏阅读器 |
+| `←`、`h`、`Backspace` | 返回上级目录（盘符根目录打开切盘） |
+| `:` / `\` | 切换磁盘 / 按路径跳转 |
+| `Tab`、`1` `2` `3` | 切换面板焦点（窄屏下 `1` 打开浮层） |
+| `/` | 模糊筛选（`Enter` 锁定，`Esc` 清除） |
+| `Space` | 多选 |
+| `a` / `r` / `d` | 新建文件夹 / 重命名 / 删除（见上方平台支持表） |
+| `x` → `p` / `m` | 标记并粘贴移动 / 按路径移动 |
+| `n` / `b` | 编辑备注（`Ctrl+S` 保存）/ 收藏目录 |
+| `o` / `c` / `y` | 默认程序打开 / 复制 `scp` 命令 / 复制路径 |
+| `s` / `S` / `.` | 切换排序 / 反转顺序 / 显隐隐藏文件 |
+| `t` / `i` / `R` | 主题切换 / 图标模式切换 / 刷新 |
+| `q` / `Q` / `?` | 退出并同步目录 / 退出不同步 / 完整快捷键表 |
 
-## 配置说明
+## 配置
 
-配置文件位于 `%AppData%\folio\config.json`（可通过环境变量 `$FOLIO_DATA_DIR` 自定义数据目录）：
+配置文件位于 `<UserConfigDir>/folio/config.json`（可通过 `FOLIO_DATA_DIR` 覆盖数据目录）：
 
 ```json
 {
@@ -92,23 +89,23 @@ go run ./cmd/folio
 }
 ```
 
-填写 `"ssh_host_alias"` 后，按 `c` 可一键生成 `scp <alias>:"..." ./` 拉取命令。
+设置 `ssh_host_alias` 后，按 `c` 会生成 `scp <alias>:"..." ./`。
 
 ## 目录结构
 
 ```text
-cmd/folio/         CLI 入口与 --cwd-file 终端目录联动参数
-internal/config/   本地配置持久化与 SSH 会话检测
-internal/theme/    内置多套终端配色主题
-internal/fs/       目录枚举、模糊筛选、Win32 回收站 / FileID / .lnk / 剪贴板 / 磁盘列表
-internal/preview/  Markdown 渲染、代码高亮、PDF/Office/压缩包/图片预览
-internal/notes/    纯 Go SQLite WAL 存储（FileID 备注、书签、最近访问）
-internal/tui/      Bubble Tea 3/2/1 栏响应式界面、阅读器、鼠标与弹窗交互
-scripts/           PowerShell 7 编译安装与 Profile 集成脚本
+cmd/folio/         CLI 入口与 --cwd-file 目录联动
+internal/config/   配置读写与 SSH 会话检测
+internal/theme/    配色主题
+internal/fs/       目录列表、筛选、.lnk 解析与平台文件操作
+internal/preview/  Markdown、代码高亮、PDF/Office/压缩包/图片预览
+internal/notes/    SQLite WAL 存储（备注、书签、最近访问）
+internal/tui/      Bubble Tea 界面、全屏阅读器与弹窗
+scripts/           Shell 集成脚本
 ```
 
 ## 测试
 
-```powershell
+```sh
 go test ./...
 ```
