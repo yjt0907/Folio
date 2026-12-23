@@ -20,9 +20,10 @@ type dirLoadedMsg struct {
 }
 
 type previewLoadedMsg struct {
-	seq    int
-	result preview.Result
-	note   string
+	seq         int
+	renderWidth int
+	result      preview.Result
+	note        string
 }
 
 type sidebarLoadedMsg struct {

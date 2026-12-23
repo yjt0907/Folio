@@ -92,3 +92,84 @@ func TestModelNavigationFilterAndResponsiveViews(t *testing.T) {
 		t.Fatalf("expected selected drive D:\\, got %q", got)
 	}
 }
+
+func TestPreviewAndReaderScrollingForLongTextAndMarkdown(t *testing.T) {
+	workDir := t.TempDir()
+	dataDir := t.TempDir()
+
+	// Single very long paragraph in .txt (previously clipped horizontally and unscrollable).
+	longLine := strings.Repeat("这是一段用于测试终端自动换行的超长文本内容。", 40)
+	if err := os.WriteFile(filepath.Join(workDir, "long.txt"), []byte(longLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Long markdown document with CRLF line endings.
+	var mdBuf strings.Builder
+	mdBuf.WriteString("# Scroll Test\r\n\r\n")
+	for i := 1; i <= 50; i++ {
+		mdBuf.WriteString("- 列表条目内容第 ")
+		mdBuf.WriteString(strings.Repeat("甲乙丙丁", 4))
+		mdBuf.WriteString("\r\n")
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "guide.md"), []byte(mdBuf.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(Options{
+		StartDir: workDir,
+		DataDir:  dataDir,
+		Config:   config.Default(),
+		IsSSH:    true,
+	})
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 22})
+	dirMsg := m.loadDirCmd(workDir)()
+	m.Update(dirMsg)
+
+	// Load preview for guide.md (first alphabetically).
+	prevCmd := m.triggerPreviewCmd()
+	if prevCmd == nil {
+		t.Fatal("expected preview cmd for guide.md")
+	}
+	m.Update(prevCmd())
+	if m.previewViewport.TotalLineCount() <= m.previewViewport.Height {
+		t.Fatalf("expected markdown preview to overflow viewport height (%d <= %d)",
+			m.previewViewport.TotalLineCount(), m.previewViewport.Height)
+	}
+
+	// Scroll preview directly from file list via J/K.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'J'}})
+	if m.previewViewport.YOffset <= 0 {
+		t.Fatalf("expected J to scroll preview down, got YOffset=%d", m.previewViewport.YOffset)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'K'}})
+	if m.previewViewport.YOffset != 0 {
+		t.Fatalf("expected K to scroll preview back to top, got YOffset=%d", m.previewViewport.YOffset)
+	}
+
+	// Scroll preview with mouse wheel even while file list is focused.
+	m.Update(tea.MouseMsg{X: 100, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
+	if m.previewViewport.YOffset <= 0 {
+		t.Fatalf("expected mouse wheel down over preview pane to scroll, got YOffset=%d", m.previewViewport.YOffset)
+	}
+
+	// Move to long.txt and ensure wrapped single-line text becomes scrollable.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m.Update(m.triggerPreviewCmd()())
+	if cur, ok := m.currentEntry(); !ok || cur.Name != "long.txt" {
+		t.Fatalf("expected cursor on long.txt, got %+v", cur)
+	}
+	if m.previewViewport.TotalLineCount() <= m.previewViewport.Height {
+		t.Fatalf("expected wrapped long.txt to overflow preview height (%d <= %d)",
+			m.previewViewport.TotalLineCount(), m.previewViewport.Height)
+	}
+
+	// Press Enter on long.txt to enter fullscreen reader and scroll with wheel.
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.readerActive {
+		t.Fatal("expected Enter on long.txt to open fullscreen reader")
+	}
+	m.Update(tea.MouseMsg{X: 40, Y: 10, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
+	if m.readerViewport.YOffset <= 0 && m.readerViewport.TotalLineCount() > m.readerViewport.Height {
+		t.Fatalf("expected wheel down in reader to scroll, got YOffset=%d", m.readerViewport.YOffset)
+	}
+}

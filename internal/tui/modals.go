@@ -147,6 +147,7 @@ func (m *Model) renderModalOverlay(base string) string {
 		title = "Folio 快捷键速查"
 		pairs := [][2]string{
 			{"↑↓ / j k", "上下移动光标；g / G 跳转首尾"},
+			{"J / K / 滚轮", "直接上下滚动预览面板（鼠标在预览/阅读区滑动）"},
 			{"→ / l / Enter", "进入文件夹，或全屏阅读文档/代码/PDF/压缩包"},
 			{"← / h / Backspace", "返回上一级目录（在盘符根目录再按一次切换磁盘）"},
 			{": / \\", "切换磁盘（C:/D:...）或输入任意路径直达"},

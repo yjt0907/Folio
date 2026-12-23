@@ -78,11 +78,12 @@ type Model struct {
 	filterQuery string
 
 	// Preview & Note
-	dirSeq          int
-	previewSeq      int
-	previewRes      preview.Result
-	previewNote     string
-	previewViewport viewport.Model
+	dirSeq             int
+	previewSeq         int
+	previewRes         preview.Result
+	previewRenderWidth int
+	previewNote        string
+	previewViewport    viewport.Model
 
 	// Fullscreen Reader
 	readerActive   bool
@@ -203,11 +204,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq != m.previewSeq {
 			return m, nil
 		}
+		samePath := m.previewRes.Path != "" && m.previewRes.Path == msg.result.Path
 		m.previewRes = msg.result
+		m.previewRenderWidth = msg.renderWidth
 		m.previewNote = msg.note
-		m.refreshPreviewViewportContent()
+		m.refreshPreviewViewportContent(!samePath)
 		if m.readerActive {
-			m.populateReaderViewport()
+			m.populateReaderViewport(!samePath)
 		}
 		return m, nil
 
@@ -242,6 +245,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
+
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
 	}
 
 	return m, nil
@@ -356,17 +362,17 @@ func (m *Model) handlePreviewPaneKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.previewViewport.LineDown(1)
 	case "k", "up":
 		m.previewViewport.LineUp(1)
-	case "pgdown", "ctrl+d":
+	case "pgdown", "ctrl+d", " ":
 		m.previewViewport.HalfViewDown()
 	case "pgup", "ctrl+u":
 		m.previewViewport.HalfViewUp()
-	case "g":
+	case "g", "home":
 		m.previewViewport.GotoTop()
-	case "G":
+	case "G", "end":
 		m.previewViewport.GotoBottom()
 	case "enter":
 		if m.previewRes.CanReadFullscreen {
-			m.openFullscreenReader()
+			return m.openFullscreenReader()
 		}
 	case "n":
 		m.openNoteModal()
@@ -407,6 +413,12 @@ func (m *Model) handleFileListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.clampCursor()
 			return m, m.triggerPreviewCmd()
 		}
+	case "J":
+		m.previewViewport.LineDown(3)
+		return m, nil
+	case "K":
+		m.previewViewport.LineUp(3)
+		return m, nil
 	case "enter", "l", "right":
 		return m.enterCurrentItem()
 	case "h", "left", "backspace":
@@ -586,14 +598,14 @@ func (m *Model) handleReaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.filterInput.Blur()
 			if msg.String() == "esc" {
 				m.readerQuery = ""
-				m.populateReaderViewport()
+				m.populateReaderViewport(false)
 			}
 			return m, nil
 		}
 		var cmd tea.Cmd
 		m.filterInput, cmd = m.filterInput.Update(msg)
 		m.readerQuery = m.filterInput.Value()
-		m.populateReaderViewport()
+		m.populateReaderViewport(false)
 		return m, cmd
 	}
 
@@ -601,6 +613,9 @@ func (m *Model) handleReaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "q", "h", "left":
 		m.readerActive = false
 		m.readerQuery = ""
+		if e, ok := m.currentEntry(); ok && e.Kind == fs.KindMarkdown && m.previewRenderWidth != m.previewViewport.Width {
+			return m, m.triggerPreviewCmd()
+		}
 		return m, nil
 	case "j", "down":
 		m.readerViewport.LineDown(1)
@@ -843,32 +858,23 @@ func (m *Model) View() string {
 
 	header := m.renderHeaderBar()
 	footer := m.renderFooterBar()
-	bodyH := m.height - 2
-	if bodyH < 5 {
-		bodyH = 5
-	}
 
+	lay := m.panelLayout()
 	var mainArea string
-	switch m.layoutCols() {
+	switch lay.cols {
 	case 3:
-		leftW := max(22, min(30, m.width*22/100))
-		midW := max(34, (m.width-leftW)*58/100)
-		rightW := m.width - leftW - midW
-
-		leftPanel := renderPanel("[1] 书签", "", m.renderSidebarBody(leftW-2, bodyH-2), leftW, bodyH, m.focus == focusSidebar, m.theme)
-		midPanel := m.renderFileListPanel(midW, bodyH)
-		rightPanel := m.renderPreviewAndNotes(rightW, bodyH)
+		leftPanel := renderPanel("[1] 书签", "", m.renderSidebarBody(lay.leftW-2, lay.bodyH-2), lay.leftW, lay.bodyH, m.focus == focusSidebar, m.theme)
+		midPanel := m.renderFileListPanel(lay.midW, lay.bodyH)
+		rightPanel := m.renderPreviewAndNotes(lay.rightW, lay.bodyH)
 		mainArea = lipgloss.JoinHorizontal(lipgloss.Top, leftPanel, midPanel, rightPanel)
 
 	case 2:
-		midW := max(34, m.width*54/100)
-		rightW := m.width - midW
-		midPanel := m.renderFileListPanel(midW, bodyH)
-		rightPanel := m.renderPreviewAndNotes(rightW, bodyH)
+		midPanel := m.renderFileListPanel(lay.midW, lay.bodyH)
+		rightPanel := m.renderPreviewAndNotes(lay.rightW, lay.bodyH)
 		mainArea = lipgloss.JoinHorizontal(lipgloss.Top, midPanel, rightPanel)
 
 	default:
-		mainArea = m.renderFileListPanel(m.width, bodyH)
+		mainArea = m.renderFileListPanel(m.width, lay.bodyH)
 	}
 
 	screen := header + "\n" + mainArea + "\n" + footer
@@ -934,13 +940,14 @@ func (m *Model) renderFooterBar() string {
 	case m.focus == focusSidebar:
 		parts = []string{hint("j/k", "选择"), hint("Enter", "跳转"), hint("d", "移除书签"), hint("Tab", "回列表")}
 	case m.focus == focusPreview:
-		parts = []string{hint("j/k", "滚动"), hint("Enter", "全屏阅读"), hint("n", "备注"), hint("Esc", "回列表")}
+		parts = []string{hint("↑↓/jk", "滚动"), hint("PgUp/Dn", "翻页"), hint("g/G", "首尾"), hint("Enter", "全屏阅读"), hint("n", "备注"), hint("Esc", "回列表")}
 	case m.layoutCols() == 1:
 		parts = []string{hint("↑↓", "移动"), hint("Enter", "进/读"), hint("←", "上级"), hint("/", "筛"), hint("1", "书签"), hint("n", "备注"), hint("?", "帮助"), hint("q", "退")}
 	default:
 		parts = []string{
 			hint("↑↓/jk", "移动"),
-			hint("Enter", "进入/阅读"),
+			hint("J/K", "滚预览"),
+			hint("Enter", "进/读"),
 			hint("←", "上级"),
 			hint("/", "筛选"),
 			hint("n", "备注"),
@@ -1125,17 +1132,17 @@ func (m *Model) renderEntryRow(e fs.Entry, isCursor bool, width int, showSize, s
 }
 
 func (m *Model) renderPreviewAndNotes(width, height int) string {
-	noteH := max(5, min(8, height*26/100))
-	prevH := height - noteH
-	if prevH < 6 {
-		prevH = height
-		noteH = 0
-	}
+	prevH, noteH := previewPaneHeights(height)
 
-	rightHint := ""
-	if m.previewRes.CanReadFullscreen {
-		rightHint = "Enter 全屏"
+	var hintParts []string
+	if m.previewViewport.TotalLineCount() > m.previewViewport.Height {
+		hintParts = append(hintParts, fmt.Sprintf("%d%%", int(m.previewViewport.ScrollPercent()*100)))
 	}
+	if m.previewRes.CanReadFullscreen {
+		hintParts = append(hintParts, "Enter 全屏")
+	}
+	rightHint := strings.Join(hintParts, " · ")
+
 	prevPanel := renderPanel("[3] 预览", rightHint, m.previewViewport.View(), width, prevH, m.focus == focusPreview, m.theme)
 	if noteH == 0 {
 		return prevPanel
@@ -1186,6 +1193,168 @@ func (m *Model) renderFullscreenReader() string {
 }
 
 // ── State & Async Commands ──
+
+type panelRects struct {
+	cols   int
+	bodyH  int
+	leftW  int
+	midW   int
+	rightW int
+	prevH  int
+	noteH  int
+}
+
+func previewPaneHeights(height int) (prevH, noteH int) {
+	noteH = max(5, min(8, height*26/100))
+	prevH = height - noteH
+	if prevH < 6 {
+		prevH = height
+		noteH = 0
+	}
+	return prevH, noteH
+}
+
+func (m *Model) panelLayout() panelRects {
+	bodyH := m.height - 2
+	if bodyH < 5 {
+		bodyH = 5
+	}
+	cols := m.layoutCols()
+	r := panelRects{cols: cols, bodyH: bodyH}
+	switch cols {
+	case 3:
+		r.leftW = max(22, min(30, m.width*22/100))
+		r.midW = max(34, (m.width-r.leftW)*58/100)
+		r.rightW = m.width - r.leftW - r.midW
+		r.prevH, r.noteH = previewPaneHeights(bodyH)
+	case 2:
+		r.midW = max(34, m.width*54/100)
+		r.rightW = m.width - r.midW
+		r.prevH, r.noteH = previewPaneHeights(bodyH)
+	default:
+		r.midW = m.width
+		r.prevH = bodyH
+	}
+	return r
+}
+
+func isReaderKind(kind fs.EntryKind) bool {
+	switch kind {
+	case fs.KindMarkdown, fs.KindCode, fs.KindPDF, fs.KindOffice, fs.KindArchive:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.Action != tea.MouseActionPress {
+		return m, nil
+	}
+
+	isWheelUp := msg.Button == tea.MouseButtonWheelUp
+	isWheelDown := msg.Button == tea.MouseButtonWheelDown
+	isLeftClick := msg.Button == tea.MouseButtonLeft
+	if !isWheelUp && !isWheelDown && !isLeftClick {
+		return m, nil
+	}
+
+	if m.modal != modalNone {
+		if m.modal == modalBookmarksOverlay && (isWheelUp || isWheelDown) {
+			if isWheelUp {
+				m.moveSidebarCursor(-1)
+			} else {
+				m.moveSidebarCursor(1)
+			}
+		} else if m.modal == modalTheme && (isWheelUp || isWheelDown) {
+			themes := theme.All()
+			if isWheelUp {
+				m.themeCursor = (m.themeCursor - 1 + len(themes)) % len(themes)
+			} else {
+				m.themeCursor = (m.themeCursor + 1) % len(themes)
+			}
+			m.theme = themes[m.themeCursor]
+		}
+		return m, nil
+	}
+
+	if m.readerActive {
+		if isWheelUp {
+			m.readerViewport.LineUp(3)
+		} else if isWheelDown {
+			m.readerViewport.LineDown(3)
+		}
+		return m, nil
+	}
+
+	lay := m.panelLayout()
+	// Ignore header (row 0) and footer (last row).
+	if msg.Y < 1 || msg.Y >= 1+lay.bodyH {
+		return m, nil
+	}
+
+	midX := lay.leftW
+	rightX := lay.leftW + lay.midW
+
+	// Sidebar panel (3-column mode)
+	if lay.cols == 3 && msg.X < midX {
+		if isLeftClick {
+			m.focus = focusSidebar
+		} else if isWheelUp {
+			m.moveSidebarCursor(-1)
+		} else if isWheelDown {
+			m.moveSidebarCursor(1)
+		}
+		return m, nil
+	}
+
+	// Preview panel (top section on right column)
+	if lay.cols >= 2 && msg.X >= rightX && msg.Y < 1+lay.prevH {
+		if isLeftClick {
+			m.focus = focusPreview
+		} else if isWheelUp {
+			m.previewViewport.LineUp(3)
+		} else if isWheelDown {
+			m.previewViewport.LineDown(3)
+		}
+		return m, nil
+	}
+
+	// Note panel click ignores focus change into preview.
+	if lay.cols >= 2 && msg.X >= rightX {
+		return m, nil
+	}
+
+	// File list panel
+	if isWheelUp {
+		if m.moveCursor(-1) {
+			return m, m.triggerPreviewCmd()
+		}
+		return m, nil
+	}
+	if isWheelDown {
+		if m.moveCursor(1) {
+			return m, m.triggerPreviewCmd()
+		}
+		return m, nil
+	}
+	if isLeftClick {
+		m.focus = focusFiles
+		rowStartY := 2 // header (1) + top panel border (1)
+		if m.filtering || m.filterQuery != "" {
+			rowStartY++
+		}
+		if msg.Y >= rowStartY && msg.Y < 1+lay.bodyH-1 {
+			idx := m.scrollOffset + (msg.Y - rowStartY)
+			if idx >= 0 && idx < len(m.filtered) && idx != m.cursor {
+				m.cursor = idx
+				m.clampCursor()
+				return m, m.triggerPreviewCmd()
+			}
+		}
+	}
+	return m, nil
+}
 
 func (m *Model) layoutCols() int {
 	switch {
@@ -1321,14 +1490,18 @@ func (m *Model) enterCurrentItem() (tea.Model, tea.Cmd) {
 		return m, m.loadDirCmd(e.LinkTarget)
 	}
 	if m.previewRes.CanReadFullscreen && m.previewRes.Path == e.Path {
-		m.openFullscreenReader()
-		return m, nil
+		return m.openFullscreenReader()
 	}
-	// If preview hasn't finished yet or narrow 1-col mode, compute and open reader or show detail.
-	if m.layoutCols() == 1 {
-		m.previewRes = preview.Generate(e, max(m.width-4, 30), m.cfg.PreviewMaxBytes, m.theme.ChromaStyle)
-		m.openFullscreenReader()
-		return m, nil
+	// Open readable text/document types directly even if async preview hasn't arrived yet.
+	if m.layoutCols() == 1 || isReaderKind(e.Kind) {
+		if m.previewRes.Path != e.Path {
+			w := max(m.readerViewport.Width, max(m.width-4, 30))
+			m.previewRes = preview.Generate(e, w, m.cfg.PreviewMaxBytes, m.theme.ChromaStyle)
+			m.previewRenderWidth = w
+		}
+		if m.previewRes.CanReadFullscreen || m.layoutCols() == 1 {
+			return m.openFullscreenReader()
+		}
 	}
 	if !m.opts.IsSSH {
 		return m, m.openDefaultCmd(e.Path)
@@ -1385,22 +1558,12 @@ func resolveGoToTarget(raw, cwd string, drives []string, driveCursor int) string
 }
 
 func (m *Model) syncViewports() {
-	bodyH := max(m.height-2, 6)
-	noteH := max(5, min(8, bodyH*26/100))
-	prevH := max(bodyH-noteH-2, 4)
-
-	var prevW int
-	switch m.layoutCols() {
-	case 3:
-		leftW := max(22, min(30, m.width*22/100))
-		midW := max(34, (m.width-leftW)*58/100)
-		prevW = max(m.width-leftW-midW-2, 20)
-	case 2:
-		midW := max(34, m.width*54/100)
-		prevW = max(m.width-midW-2, 20)
-	default:
+	lay := m.panelLayout()
+	prevW := max(lay.rightW-2, 20)
+	if lay.cols == 1 {
 		prevW = max(m.width-2, 20)
 	}
+	prevH := max(lay.prevH-2, 3)
 
 	m.previewViewport.Width = prevW
 	m.previewViewport.Height = prevH
@@ -1410,7 +1573,8 @@ func (m *Model) syncViewports() {
 	m.textInput.Width = max(min(m.width-12, 54), 24)
 }
 
-func (m *Model) refreshPreviewViewportContent() {
+func (m *Model) refreshPreviewViewportContent(resetScroll bool) {
+	w := max(m.previewViewport.Width, 12)
 	var parts []string
 	metaSt := lipgloss.NewStyle().Foreground(m.theme.Subtle)
 	noticeSt := lipgloss.NewStyle().Foreground(m.theme.Warning)
@@ -1418,53 +1582,60 @@ func (m *Model) refreshPreviewViewportContent() {
 
 	if len(m.previewRes.MetaLines) > 0 {
 		for _, ml := range m.previewRes.MetaLines {
-			parts = append(parts, " "+metaSt.Render(truncatePlain(ml, max(m.previewViewport.Width-2, 12))))
+			parts = append(parts, " "+metaSt.Render(truncatePlain(ml, max(w-2, 10))))
 		}
 	}
 	if m.previewRes.Notice != "" {
-		parts = append(parts, " "+noticeSt.Render(m.previewRes.Notice))
+		parts = append(parts, wrapContentLines(" "+noticeSt.Render(m.previewRes.Notice), w))
 	}
 	if m.previewRes.Body != "" {
-		parts = append(parts, divSt.Render(strings.Repeat("─", max(m.previewViewport.Width-1, 10))))
-		parts = append(parts, m.previewRes.Body)
+		parts = append(parts, divSt.Render(strings.Repeat("─", max(w-1, 10))))
+		parts = append(parts, wrapContentLines(m.previewRes.Body, w))
 	}
 	m.previewViewport.SetContent(strings.Join(parts, "\n"))
-	m.previewViewport.GotoTop()
+	if resetScroll {
+		m.previewViewport.GotoTop()
+	}
 }
 
-func (m *Model) openFullscreenReader() {
+func (m *Model) openFullscreenReader() (tea.Model, tea.Cmd) {
 	m.readerActive = true
 	m.readerQuery = ""
 	m.readerSearch = false
 	m.syncViewports()
-	m.populateReaderViewport()
-	m.readerViewport.GotoTop()
+	m.populateReaderViewport(true)
+	if e, ok := m.currentEntry(); ok && e.Kind == fs.KindMarkdown && m.previewRenderWidth != m.readerViewport.Width {
+		return m, m.triggerPreviewCmd()
+	}
+	return m, nil
 }
 
-func (m *Model) populateReaderViewport() {
+func (m *Model) populateReaderViewport(resetScroll bool) {
+	w := max(m.readerViewport.Width, 16)
 	var parts []string
 	metaSt := lipgloss.NewStyle().Foreground(m.theme.Subtle)
 	noticeSt := lipgloss.NewStyle().Foreground(m.theme.Warning)
 	for _, ml := range m.previewRes.MetaLines {
-		parts = append(parts, " "+metaSt.Render(ml))
+		parts = append(parts, wrapContentLines(" "+metaSt.Render(ml), w))
 	}
 	if m.previewRes.Notice != "" {
-		parts = append(parts, " "+noticeSt.Render(m.previewRes.Notice))
+		parts = append(parts, wrapContentLines(" "+noticeSt.Render(m.previewRes.Notice), w))
 	}
 	if strings.TrimSpace(m.previewNote) != "" {
-		parts = append(parts, " "+lipgloss.NewStyle().Foreground(m.theme.NoteDot).Render("备注: "+m.previewNote))
+		parts = append(parts, wrapContentLines(" "+lipgloss.NewStyle().Foreground(m.theme.NoteDot).Render("备注: "+m.previewNote), w))
 	}
-	parts = append(parts, lipgloss.NewStyle().Foreground(m.theme.BorderInactive).Render(strings.Repeat("─", max(m.readerViewport.Width-1, 12))))
+	parts = append(parts, lipgloss.NewStyle().Foreground(m.theme.BorderInactive).Render(strings.Repeat("─", max(w-1, 12))))
 
 	body := m.previewRes.Body
 	if body == "" {
 		body = "(无可渲染正文)"
 	}
 	if m.readerQuery != "" {
+		wrapped := wrapContentLines(body, max(w-2, 12))
 		q := strings.ToLower(m.readerQuery)
 		hi := lipgloss.NewStyle().Background(m.theme.Warning).Foreground(m.theme.Surface).Bold(true)
 		var matched []string
-		for _, line := range strings.Split(body, "\n") {
+		for _, line := range strings.Split(wrapped, "\n") {
 			if strings.Contains(strings.ToLower(line), q) {
 				matched = append(matched, hi.Render("▸ ")+line)
 			} else {
@@ -1472,9 +1643,14 @@ func (m *Model) populateReaderViewport() {
 			}
 		}
 		body = strings.Join(matched, "\n")
+	} else {
+		body = wrapContentLines(body, w)
 	}
 	parts = append(parts, body)
 	m.readerViewport.SetContent(strings.Join(parts, "\n"))
+	if resetScroll {
+		m.readerViewport.GotoTop()
+	}
 }
 
 func (m *Model) openNoteModal() {
@@ -1625,13 +1801,17 @@ func (m *Model) triggerPreviewCmd() tea.Cmd {
 	e, ok := m.currentEntry()
 	if !ok {
 		m.previewRes = preview.Result{}
+		m.previewRenderWidth = 0
 		m.previewNote = ""
-		m.refreshPreviewViewportContent()
+		m.refreshPreviewViewportContent(true)
 		return nil
 	}
 	m.previewSeq++
 	seq := m.previewSeq
 	w := max(m.previewViewport.Width, 30)
+	if m.readerActive {
+		w = max(m.readerViewport.Width, 30)
+	}
 	maxBytes := m.cfg.PreviewMaxBytes
 	chromaStyle := m.theme.ChromaStyle
 	store := m.store
@@ -1644,7 +1824,7 @@ func (m *Model) triggerPreviewCmd() tea.Cmd {
 				noteText = n.Content
 			}
 		}
-		return previewLoadedMsg{seq: seq, result: res, note: noteText}
+		return previewLoadedMsg{seq: seq, renderWidth: w, result: res, note: noteText}
 	}
 }
 

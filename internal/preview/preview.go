@@ -185,16 +185,17 @@ func previewMarkdown(entry fs.Entry, res Result, width int, maxBytes int64) Resu
 		glamour.WithStandardStyle("dark"),
 		glamour.WithWordWrap(width-2),
 	)
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	if err != nil {
-		res.Body = string(raw)
+		res.Body = content
 		return res
 	}
-	rendered, err := r.Render(string(raw))
+	rendered, err := r.Render(content)
 	if err != nil {
-		res.Body = string(raw)
+		res.Body = content
 		return res
 	}
-	res.Body = strings.TrimSpace(rendered)
+	res.Body = strings.Trim(rendered, "\n")
 	return res
 }
 
@@ -220,14 +221,22 @@ func previewTextOrBinary(entry fs.Entry, res Result, maxBytes int64, chromaStyle
 	}
 
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	// Keep preview snappy for very large text files by highlighting first 400 lines.
+	text = strings.ReplaceAll(text, "\r", "\n")
+	// Keep preview snappy for large syntax-highlighted code files while showing
+	// full plain-text files (.txt/.log) up to maxBytes.
+	ext := strings.ToLower(entry.Ext)
+	hasHighlighter := ext != ".txt" && ext != ".log" && lexers.Match(entry.Name) != nil
 	lines := strings.Split(text, "\n")
-	if len(lines) > 400 {
+	if hasHighlighter && len(lines) > 400 {
 		text = strings.Join(lines[:400], "\n")
 		res.Notice = fmt.Sprintf("共 %d 行，预览前 400 行", len(lines))
 	}
 
-	res.Body = highlightCode(entry.Name, text, chromaStyle)
+	if hasHighlighter {
+		res.Body = highlightCode(entry.Name, text, chromaStyle)
+	} else {
+		res.Body = strings.TrimRight(text, "\n")
+	}
 	return res
 }
 

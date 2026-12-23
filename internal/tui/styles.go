@@ -262,3 +262,25 @@ func nextSort(cur string) string {
 		return "name"
 	}
 }
+
+// wrapContentLines normalizes line endings/tabs and soft-wraps lines wider than
+// width so viewport line counts, scroll offsets, and visible rows match exactly.
+func wrapContentLines(text string, width int) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "")
+	text = strings.ReplaceAll(text, "\t", "  ")
+	if width < 8 {
+		return text
+	}
+	rawLines := strings.Split(text, "\n")
+	out := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		if lipgloss.Width(line) <= width {
+			out = append(out, line)
+			continue
+		}
+		wrapped := ansi.Wrap(line, width, "")
+		out = append(out, strings.Split(wrapped, "\n")...)
+	}
+	return strings.Join(out, "\n")
+}

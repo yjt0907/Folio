@@ -78,7 +78,7 @@ func main() {
 		IsSSH:    config.IsSSHSession(),
 	})
 
-	prog := tea.NewProgram(model, tea.WithAltScreen())
+	prog := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	finalModel, err := prog.Run()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "folio: runtime error: %v\n", err)
