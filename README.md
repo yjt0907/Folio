@@ -1,8 +1,12 @@
 # Folio
 
+English | [简体中文](README.zh-CN.md)
+
 A lightweight, **lazygit-style** terminal file workbench for Windows PowerShell 7 and remote SSH sessions.
 
 Built with Go + [Bubble Tea](https://github.com/charmbracelet/bubbletea) + [Lip Gloss](https://github.com/charmbracelet/lipgloss), Folio launches in milliseconds directly inside your terminal, adapts cleanly from desktop monitors to narrow phone/tablet Termux SSH windows, and turns everyday Windows file organization into effortless single-key workflows.
+
+> Developed with **Gemini Helium XHigh**.
 
 ## Features
 
@@ -51,6 +55,7 @@ go run ./cmd/folio
 | Key | Action |
 |---|---|
 | `↑/↓` or `j/k` | Move cursor (`g`/`G` top/bottom, `PgUp`/`PgDn` half-page) |
+| `J/K` or mouse wheel | Scroll preview / reader directly (no need to switch panel focus) |
 | `Enter` / `→` / `l` | Enter folder / follow folder `.lnk` / open fullscreen reader |
 | `←` / `h` / `Backspace` | Go to parent directory (at drive root, opens drive switcher) |
 | `:` / `\` | Switch drive (`C:\`, `D:\`, ...) or jump to any path |
