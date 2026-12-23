@@ -3,6 +3,7 @@ package fs
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -71,8 +72,16 @@ func TestDirectoryOpsAndFilter(t *testing.T) {
 }
 
 func TestFormatSCPCommand(t *testing.T) {
-	got := FormatSCPCommand("my-pc", `D:\work\report.pdf`)
-	want := `scp my-pc:"D:/work/report.pdf" ./`
+	if runtime.GOOS == "windows" {
+		got := FormatSCPCommand("my-pc", `D:\work\report.pdf`)
+		want := `scp my-pc:"D:/work/report.pdf" ./`
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		return
+	}
+	got := FormatSCPCommand("my-host", "/home/demo/report.pdf")
+	want := `scp my-host:"/home/demo/report.pdf" ./`
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

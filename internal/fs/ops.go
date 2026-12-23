@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -17,17 +18,22 @@ var (
 
 const invalidWindowsChars = `<>:"/\|?*`
 
-// ValidateName ensures a single path segment is safe on Windows filesystems.
+// ValidateName ensures a single path segment is safe on the current filesystem.
 func ValidateName(name string) error {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" || trimmed == "." || trimmed == ".." {
 		return ErrInvalidName
 	}
-	if strings.ContainsAny(trimmed, invalidWindowsChars) {
+	if strings.ContainsRune(trimmed, 0) || strings.ContainsRune(trimmed, '/') {
 		return ErrInvalidName
 	}
-	if strings.HasSuffix(trimmed, ".") || strings.HasSuffix(trimmed, " ") {
-		return ErrInvalidName
+	if runtime.GOOS == "windows" {
+		if strings.ContainsAny(trimmed, invalidWindowsChars) {
+			return ErrInvalidName
+		}
+		if strings.HasSuffix(trimmed, ".") || strings.HasSuffix(trimmed, " ") {
+			return ErrInvalidName
+		}
 	}
 	return nil
 }
@@ -55,11 +61,12 @@ func Rename(srcPath, newName string) (string, error) {
 	}
 	cleanSrc := filepath.Clean(srcPath)
 	dst := filepath.Join(filepath.Dir(cleanSrc), strings.TrimSpace(newName))
-	if strings.EqualFold(cleanSrc, dst) && cleanSrc == dst {
+	if cleanSrc == dst {
 		return "", ErrSameLocation
 	}
-	// Allow case-only rename on Windows; otherwise block overwrite.
-	if !strings.EqualFold(cleanSrc, dst) {
+	// Allow case-only rename on Windows; otherwise block overwriting existing entries.
+	sameInsensitive := runtime.GOOS == "windows" && strings.EqualFold(cleanSrc, dst)
+	if !sameInsensitive {
 		if _, err := os.Lstat(dst); err == nil {
 			return "", ErrAlreadyExists
 		}
@@ -97,7 +104,7 @@ func Move(srcPath, dstDir string) (string, error) {
 	}
 
 	dst := filepath.Join(cleanDstDir, filepath.Base(cleanSrc))
-	if strings.EqualFold(cleanSrc, dst) {
+	if cleanSrc == dst || (runtime.GOOS == "windows" && strings.EqualFold(cleanSrc, dst)) {
 		return "", ErrSameLocation
 	}
 	if _, err := os.Lstat(dst); err == nil {

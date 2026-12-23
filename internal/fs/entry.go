@@ -283,7 +283,7 @@ func FormatTime(t time.Time) string {
 	return t.Format("2006-01")
 }
 
-// FormatSCPCommand creates a ready-to-paste scp command for pulling a Windows file over SSH.
+// FormatSCPCommand creates a ready-to-paste scp command for pulling a file over SSH.
 func FormatSCPCommand(hostAlias, fullPath string) string {
 	alias := strings.TrimSpace(hostAlias)
 	if alias == "" {
