@@ -11,28 +11,40 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
+$scriptDir = $PSScriptRoot
+$repoRoot = Split-Path -Parent $scriptDir
+$prebuiltExe = Join-Path $scriptDir 'folio.exe'
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Folio\bin'
 $exePath = Join-Path $installDir 'folio.exe'
 
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 
-$goExe = (Get-Command go -ErrorAction SilentlyContinue)?.Source
-if (-not $goExe -and (Test-Path 'C:\Program Files\Go\bin\go.exe')) {
-    $goExe = 'C:\Program Files\Go\bin\go.exe'
-}
-if (-not $goExe) {
-    throw "Go toolchain not found in PATH."
-}
+if (Test-Path -LiteralPath $prebuiltExe) {
+    Write-Host "[1/3] Installing prebuilt Folio binary..." -ForegroundColor Cyan
+    Copy-Item -LiteralPath $prebuiltExe -Destination $exePath -Force
+} elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'cmd\folio\main.go')) {
+    $goExe = (Get-Command go -ErrorAction SilentlyContinue)?.Source
+    if (-not $goExe -and (Test-Path 'C:\Program Files\Go\bin\go.exe')) {
+        $goExe = 'C:\Program Files\Go\bin\go.exe'
+    }
+    if (-not $goExe) {
+        throw "Go toolchain not found in PATH."
+    }
 
-Write-Host "[1/3] Building Folio..." -ForegroundColor Cyan
-Push-Location $repoRoot
-try {
-    & $goExe build -ldflags="-s -w" -o $exePath ./cmd/folio
-} finally {
-    Pop-Location
+    Write-Host "[1/3] Building Folio from source..." -ForegroundColor Cyan
+    Push-Location $repoRoot
+    try {
+        & $goExe build -ldflags="-s -w" -o $exePath ./cmd/folio
+        if ($LASTEXITCODE -ne 0) {
+            throw "go build failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+    }
+} else {
+    throw "Neither prebuilt folio.exe nor source tree found."
 }
-Write-Host "      Built: $exePath" -ForegroundColor Green
+Write-Host "      Installed: $exePath" -ForegroundColor Green
 
 Write-Host "[2/3] Ensuring User PATH contains $installDir..." -ForegroundColor Cyan
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -50,12 +62,13 @@ if (-not $SkipProfile) {
     Write-Host "[3/3] PowerShell 7 cd-on-exit integration..." -ForegroundColor Cyan
     $markerStart = '# >>> folio shell integration >>>'
     $markerEnd   = '# <<< folio shell integration <<<'
+    $escapedExe = $exePath.Replace("'", "''")
     $snippet = @"
 $markerStart
 function folio {
     `$tmp = [System.IO.Path]::GetTempFileName()
     try {
-        & "$exePath" --cwd-file "`$tmp" @args
+        & '$escapedExe' --cwd-file "`$tmp" @args
         if (Test-Path -LiteralPath `$tmp) {
             `$raw = Get-Content -Raw -LiteralPath `$tmp -ErrorAction SilentlyContinue
             if (-not [string]::IsNullOrWhiteSpace(`$raw)) {

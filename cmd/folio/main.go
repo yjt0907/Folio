@@ -28,7 +28,7 @@ func main() {
 	flag.StringVar(&sshHostFlag, "ssh-host", "", "Override SSH host alias used by the scp command helper")
 	flag.BoolVar(&showVersion, "version", false, "Print version and exit")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Folio %s — A lightweight lazygit-style terminal file workbench\n\n", version)
+		fmt.Fprintf(os.Stderr, "Folio %s — A lightweight, keyboard-driven terminal file manager\n\n", version)
 		fmt.Fprintf(os.Stderr, "Usage:\n  folio [flags] [directory]\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
