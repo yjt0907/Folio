@@ -117,8 +117,24 @@ func TestUnixValidateNameAndCaseSensitivity(t *testing.T) {
 	if err := os.WriteFile(upper, []byte("upper"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Rename(lower, "FILE.txt"); err == nil {
-		t.Fatal("expected Rename to refuse overwriting distinct-case file on Unix")
+	lowerInfo, err := os.Lstat(lower)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upperInfo, err := os.Lstat(upper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(lowerInfo, upperInfo) {
+		// Case-insensitive filesystem (e.g. default macOS APFS): case-only rename should succeed.
+		if _, err := Rename(lower, "FILE.txt"); err != nil {
+			t.Fatalf("expected case-only Rename to succeed on case-insensitive FS, got %v", err)
+		}
+	} else {
+		// Case-sensitive filesystem (e.g. Linux): renaming onto a distinct file must fail.
+		if _, err := Rename(lower, "FILE.txt"); err == nil {
+			t.Fatal("expected Rename to refuse overwriting distinct-case file on case-sensitive FS")
+		}
 	}
 
 	if drives := ListDrives(); len(drives) == 0 || drives[0] != "/" {
