@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -103,19 +104,31 @@ func (m *Model) renderModalOverlay(base string) string {
 		footer = keySt.Render("j/k") + subSt.Render(" 预览  ") + keySt.Render("Enter") + subSt.Render(" 应用并保存  ") + keySt.Render("Esc") + subSt.Render(" 还原")
 
 	case modalBookmarksOverlay:
-		title = "书签、磁盘与最近访问"
+		title = "书签、挂载与最近访问"
+		if runtime.GOOS == "windows" {
+			title = "书签、磁盘与最近访问"
+		}
 		content = m.renderSidebarBody(innerW, min(m.height-10, 18))
 		footer = keySt.Render("j/k") + subSt.Render(" 选择  ") + keySt.Render("Enter") + subSt.Render(" 跳转  ") + keySt.Render("d") + subSt.Render(" 取消收藏  ") + keySt.Render("Esc") + subSt.Render(" 关闭")
 
 	case modalGoTo:
-		title = "切换磁盘 / 跳转目录"
+		isWin := runtime.GOOS == "windows"
+		title = "切换挂载 / 跳转目录"
+		prompt := "输入路径（支持 ~），留空则跳转下方选中位置："
+		listLabel := "根目录与挂载："
+		if isWin {
+			title = "切换磁盘 / 跳转目录"
+			prompt = "输入路径或盘符（如 d 或 D:\\work），留空则跳转下方选中磁盘："
+			listLabel = "本地磁盘："
+		}
 		var b strings.Builder
-		b.WriteString(subSt.Render("输入路径或盘符（如 d 或 D:\\work），留空则跳转下方选中磁盘：") + "\n")
+		b.WriteString(subSt.Render(prompt) + "\n")
 		b.WriteString(m.textInput.View() + "\n\n")
-		b.WriteString(mutSt.Render("本地磁盘：") + "\n")
+		b.WriteString(mutSt.Render(listLabel) + "\n")
 		if len(m.drives) == 0 {
-			b.WriteString(mutSt.Render("  (未检测到磁盘)"))
+			b.WriteString(mutSt.Render("  (未检测到可用根目录)"))
 		} else {
+			bestIdx := currentMountIndex(m.cwd, m.drives, isWin)
 			for i, drv := range m.drives {
 				cursor := "  "
 				labelSt := lipgloss.NewStyle().Foreground(m.theme.Text)
@@ -124,14 +137,14 @@ func (m *Model) renderModalOverlay(base string) string {
 					labelSt = lipgloss.NewStyle().Foreground(m.theme.SelectionFg).Background(m.theme.SelectionBg).Bold(true)
 				}
 				tag := ""
-				if strings.HasPrefix(strings.ToUpper(m.cwd), strings.ToUpper(drv)) {
+				if i == bestIdx {
 					tag = " " + mutSt.Render("(当前)")
 				}
 				b.WriteString(cursor + labelSt.Render(" "+drv+" ") + tag + "\n")
 			}
 		}
 		content = strings.TrimRight(b.String(), "\n")
-		footer = keySt.Render("↑↓") + subSt.Render(" 选盘  ") + keySt.Render("Enter") + subSt.Render(" 跳转  ") + keySt.Render("Esc") + subSt.Render(" 取消")
+		footer = keySt.Render("↑↓") + subSt.Render(" 选择  ") + keySt.Render("Enter") + subSt.Render(" 跳转  ") + keySt.Render("Esc") + subSt.Render(" 取消")
 
 	case modalSSHOpenConfirm:
 		title = "SSH 远程会话提示"
@@ -149,8 +162,8 @@ func (m *Model) renderModalOverlay(base string) string {
 			{"↑↓ / j k", "上下移动光标；g / G 跳转首尾"},
 			{"J / K / 滚轮", "直接上下滚动预览面板（鼠标在预览/阅读区滑动）"},
 			{"→ / l / Enter", "进入文件夹，或全屏阅读文档/代码/PDF/压缩包"},
-			{"← / h / Backspace", "返回上一级目录（在盘符根目录再按一次切换磁盘）"},
-			{": / \\", "切换磁盘（C:/D:...）或输入任意路径直达"},
+			{"← / h / Backspace", "返回上一级目录（根目录再按一次打开跳转）"},
+			{": / \\", "切换磁盘/挂载点或输入任意路径直达"},
 			{"Tab / 1 2 3", "在 书签 / 文件 / 预览 面板间切换焦点"},
 			{"/", "实时模糊筛选当前目录（Enter 锁定，Esc 清空）"},
 			{"Space", "多选标记文件（配合 x/p 移动 或 d 移入回收站）"},
@@ -158,11 +171,11 @@ func (m *Model) renderModalOverlay(base string) string {
 			{"b", "收藏 / 取消收藏当前目录到书签"},
 			{"a / r", "新建文件夹 / 重命名当前项"},
 			{"x → p / m", "剪切并在目标目录按 p 移动；或 m 输入路径移动"},
-			{"d", "移入 Windows 回收站（带二次确认）"},
+			{"d", "移入回收站（带二次确认）"},
 			{"o / c / y", "默认程序打开 / 复制 scp 命令 / 复制完整路径"},
 			{"s / S / .", "切换排序字段 / 升降序 / 显隐隐藏文件"},
 			{"t / i / R", "切换配色主题 / 切换图标风格 / 刷新目录"},
-			{"q / Q", "退出（q 同步目录给 PowerShell；Q 保持原目录）"},
+			{"q / Q", "退出（q 同步目录给 Shell；Q 保持原目录）"},
 		}
 		var rows []string
 		for _, p := range pairs {
@@ -173,9 +186,15 @@ func (m *Model) renderModalOverlay(base string) string {
 	}
 
 	body := content + "\n\n" + footer
-	modalHeight := strings.Count(body, "\n") + 5
-	if modalHeight > m.height-2 {
-		modalHeight = m.height - 2
+	maxBodyLines := max(m.height-6, 4)
+	bodyLines := strings.Split(body, "\n")
+	if len(bodyLines) > maxBodyLines {
+		contentLines := strings.Split(content, "\n")
+		keep := max(maxBodyLines-3, 1)
+		if len(contentLines) > keep {
+			content = strings.Join(contentLines[:keep], "\n") + "\n" + mutSt.Render("... (调大窗口查看完整内容)")
+		}
+		body = content + "\n\n" + footer
 	}
 
 	box := lipgloss.NewStyle().

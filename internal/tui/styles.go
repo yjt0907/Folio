@@ -10,8 +10,8 @@ import (
 	"github.com/yjt0907/Folio/internal/theme"
 )
 
-// renderPanel draws a lazygit-style rounded panel with the title embedded directly
-// into the top border line. Every line is strictly clamped to prevent CJK/ANSI drift.
+// renderPanel draws a rounded panel with the title embedded directly into the top
+// border line. Every line is strictly clamped to prevent CJK/ANSI drift.
 func renderPanel(title, rightHint, body string, width, height int, focused bool, th theme.Theme) string {
 	if width < 6 || height < 3 {
 		return ""

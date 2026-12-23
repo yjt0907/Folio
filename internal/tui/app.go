@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/yjt0907/Folio/internal/config"
 	"github.com/yjt0907/Folio/internal/fs"
@@ -68,9 +70,10 @@ type Model struct {
 	bookmarks     []notes.Bookmark
 	drives        []string
 	recents       []notes.RecentDir
-	sidebarItems  []sidebarItem
-	sidebarCursor int
-	driveCursor   int
+	sidebarItems        []sidebarItem
+	sidebarCursor       int
+	sidebarScrollOffset int
+	driveCursor         int
 
 	// Inline fuzzy filter
 	filtering   bool
@@ -165,7 +168,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		if cols := m.layoutCols(); cols == 1 {
+			m.focus = focusFiles
+		} else if cols == 2 && m.focus == focusSidebar {
+			m.focus = focusFiles
+		}
 		m.syncViewports()
+		m.clampCursor()
+		m.refreshPreviewViewportContent(false)
 		return m, m.triggerPreviewCmd()
 
 	case dirLoadedMsg:
@@ -178,7 +188,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cwd = msg.dir
 		for i := range msg.entries {
 			e := &msg.entries[i]
-			norm := strings.ToLower(filepath.Clean(e.Path))
+			norm := notes.NormalizeKeyPath(e.Path)
 			if (e.FileID != "" && msg.notedIDs[e.FileID]) || msg.notedPth[norm] {
 				e.HasNote = true
 			}
@@ -195,8 +205,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clampCursor()
 		cmds := []tea.Cmd{m.triggerPreviewCmd()}
 		if m.store != nil {
-			_ = m.store.TouchRecent(m.cwd)
-			cmds = append(cmds, m.loadSidebarCmd())
+			cmds = append(cmds, m.touchRecentAndReloadSidebarCmd(m.cwd))
 		}
 		return m, tea.Batch(cmds...)
 
@@ -362,6 +371,10 @@ func (m *Model) handlePreviewPaneKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.previewViewport.LineDown(1)
 	case "k", "up":
 		m.previewViewport.LineUp(1)
+	case "J":
+		m.previewViewport.LineDown(3)
+	case "K":
+		m.previewViewport.LineUp(3)
 	case "pgdown", "ctrl+d", " ":
 		m.previewViewport.HalfViewDown()
 	case "pgup", "ctrl+u":
@@ -425,6 +438,7 @@ func (m *Model) handleFileListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.goParentDir()
 	case "/":
 		m.filtering = true
+		m.filterInput.Placeholder = "输入关键词实时筛选..."
 		m.filterInput.SetValue(m.filterQuery)
 		m.filterInput.Focus()
 		m.filterInput.CursorEnd()
@@ -621,6 +635,10 @@ func (m *Model) handleReaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.readerViewport.LineDown(1)
 	case "k", "up":
 		m.readerViewport.LineUp(1)
+	case "J":
+		m.readerViewport.LineDown(3)
+	case "K":
+		m.readerViewport.LineUp(3)
 	case "pgdown", "ctrl+d", " ":
 		m.readerViewport.HalfViewDown()
 	case "pgup", "ctrl+u":
@@ -776,9 +794,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if dst == "" {
 				return m, nil
 			}
-			if !filepath.IsAbs(dst) {
-				dst = filepath.Join(m.cwd, dst)
-			}
+			dst = resolveGoToTargetForOS(dst, m.cwd, nil, -1, runtime.GOOS == "windows")
 			return m, m.movePathsCmd(paths, dst, false)
 		}
 		var cmd tea.Cmd
@@ -966,16 +982,27 @@ func (m *Model) renderSidebarBody(width, height int) string {
 	if len(m.sidebarItems) == 0 {
 		return lipgloss.NewStyle().Foreground(m.theme.Muted).Render(" 按 b 收藏当前目录")
 	}
+	if height < 1 {
+		height = 1
+	}
+	if m.sidebarCursor < m.sidebarScrollOffset {
+		m.sidebarScrollOffset = m.sidebarCursor
+	}
+	if m.sidebarCursor >= m.sidebarScrollOffset+height {
+		m.sidebarScrollOffset = m.sidebarCursor - height + 1
+	}
+	if m.sidebarScrollOffset < 0 {
+		m.sidebarScrollOffset = 0
+	}
 	var lines []string
-	for i, item := range m.sidebarItems {
-		if len(lines) >= height {
-			break
-		}
+	end := min(len(m.sidebarItems), m.sidebarScrollOffset+height)
+	for i := m.sidebarScrollOffset; i < end; i++ {
+		item := m.sidebarItems[i]
 		if item.isHeader {
 			lines = append(lines, lipgloss.NewStyle().Foreground(m.theme.Muted).Bold(true).Render(" "+item.label))
 			continue
 		}
-		isCurrent := strings.EqualFold(filepath.Clean(item.path), filepath.Clean(m.cwd))
+		isCurrent := pathsEqualForOS(item.path, m.cwd)
 		isCursor := i == m.sidebarCursor && (m.focus == focusSidebar || m.modal == modalBookmarksOverlay)
 
 		prefix := "  "
@@ -1069,7 +1096,7 @@ func (m *Model) renderEntryRow(e fs.Entry, isCursor bool, width int, showSize, s
 	}
 
 	prefixW := 4 // cursor/select + icon + spaces
-	metaW := len(noteMark) + sizeColW + dateColW
+	metaW := lipgloss.Width(noteMark) + sizeColW + dateColW
 	nameW := width - prefixW - metaW
 	if nameW < 8 {
 		nameW = 8
@@ -1456,9 +1483,17 @@ func (m *Model) clampCursor() {
 
 func (m *Model) selectByName(name string) {
 	for i, e := range m.filtered {
-		if strings.EqualFold(e.Name, name) {
+		if e.Name == name {
 			m.cursor = i
 			return
+		}
+	}
+	if runtime.GOOS == "windows" {
+		for i, e := range m.filtered {
+			if strings.EqualFold(e.Name, name) {
+				m.cursor = i
+				return
+			}
 		}
 	}
 }
@@ -1495,9 +1530,16 @@ func (m *Model) enterCurrentItem() (tea.Model, tea.Cmd) {
 	// Open readable text/document types directly even if async preview hasn't arrived yet.
 	if m.layoutCols() == 1 || isReaderKind(e.Kind) {
 		if m.previewRes.Path != e.Path {
+			m.previewSeq++
 			w := max(m.readerViewport.Width, max(m.width-4, 30))
 			m.previewRes = preview.Generate(e, w, m.cfg.PreviewMaxBytes, m.theme.ChromaStyle)
 			m.previewRenderWidth = w
+			m.previewNote = ""
+			if m.store != nil {
+				if n, err := m.store.GetNote(e.FileID, e.Path); err == nil && n != nil {
+					m.previewNote = n.Content
+				}
+			}
 		}
 		if m.previewRes.CanReadFullscreen || m.layoutCols() == 1 {
 			return m.openFullscreenReader()
@@ -1523,20 +1565,25 @@ func (m *Model) goParentDir() (tea.Model, tea.Cmd) {
 
 func (m *Model) openGoToModal() {
 	m.drives = fs.ListDrives()
-	m.driveCursor = 0
-	for i, drv := range m.drives {
-		if strings.HasPrefix(strings.ToUpper(m.cwd), strings.ToUpper(drv)) {
-			m.driveCursor = i
-			break
-		}
+	m.driveCursor = currentMountIndex(m.cwd, m.drives, runtime.GOOS == "windows")
+	if m.driveCursor < 0 {
+		m.driveCursor = 0
 	}
 	m.modal = modalGoTo
 	m.textInput.SetValue("")
-	m.textInput.Placeholder = "例如 d 或 D:\\projects"
+	if runtime.GOOS == "windows" {
+		m.textInput.Placeholder = "例如 d 或 D:\\projects"
+	} else {
+		m.textInput.Placeholder = "例如 ~ 或 /var/log"
+	}
 	m.textInput.Focus()
 }
 
 func resolveGoToTarget(raw, cwd string, drives []string, driveCursor int) string {
+	return resolveGoToTargetForOS(raw, cwd, drives, driveCursor, runtime.GOOS == "windows")
+}
+
+func resolveGoToTargetForOS(raw, cwd string, drives []string, driveCursor int, isWindows bool) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		if driveCursor >= 0 && driveCursor < len(drives) {
@@ -1544,12 +1591,21 @@ func resolveGoToTarget(raw, cwd string, drives []string, driveCursor int) string
 		}
 		return ""
 	}
-	// Shorthand: single drive letter "d" or "D:" -> "D:\"
-	if len(raw) == 1 && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) {
-		return strings.ToUpper(raw) + `:\`
-	}
-	if len(raw) == 2 && raw[1] == ':' && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) {
-		return strings.ToUpper(raw) + `\`
+	if isWindows {
+		// Shorthand: single drive letter "d" or "D:" -> "D:\"
+		if len(raw) == 1 && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) {
+			return strings.ToUpper(raw) + `:\`
+		}
+		if len(raw) == 2 && raw[1] == ':' && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) {
+			return strings.ToUpper(raw) + `\`
+		}
+	} else if raw == "~" || strings.HasPrefix(raw, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if raw == "~" {
+				return home
+			}
+			return filepath.Clean(filepath.Join(home, raw[2:]))
+		}
 	}
 	if !filepath.IsAbs(raw) {
 		return filepath.Clean(filepath.Join(cwd, raw))
@@ -1636,7 +1692,8 @@ func (m *Model) populateReaderViewport(resetScroll bool) {
 		hi := lipgloss.NewStyle().Background(m.theme.Warning).Foreground(m.theme.Surface).Bold(true)
 		var matched []string
 		for _, line := range strings.Split(wrapped, "\n") {
-			if strings.Contains(strings.ToLower(line), q) {
+			plain := strings.ToLower(ansi.Strip(line))
+			if strings.Contains(plain, q) {
 				matched = append(matched, hi.Render("▸ ")+line)
 			} else {
 				matched = append(matched, "  "+line)
@@ -1658,11 +1715,19 @@ func (m *Model) openNoteModal() {
 	if !ok {
 		return
 	}
+	noteContent := ""
+	if m.previewRes.Path == e.Path {
+		noteContent = m.previewNote
+	} else if m.store != nil {
+		if n, err := m.store.GetNote(e.FileID, e.Path); err == nil && n != nil {
+			noteContent = n.Content
+		}
+	}
 	m.modal = modalNote
 	m.modalTargetName = e.Name
 	m.modalTargetPath = e.Path
 	m.modalTargetID = e.FileID
-	m.noteArea.SetValue(m.previewNote)
+	m.noteArea.SetValue(noteContent)
 	m.noteArea.Focus()
 	m.noteArea.CursorEnd()
 }
@@ -1690,7 +1755,11 @@ func (m *Model) rebuildSidebarItems() {
 	}
 	m.drives = fs.ListDrives()
 	if len(m.drives) > 0 {
-		items = append(items, sidebarItem{isHeader: true, label: "本地磁盘"})
+		sectionLabel := "根目录与挂载"
+		if runtime.GOOS == "windows" {
+			sectionLabel = "本地磁盘"
+		}
+		items = append(items, sidebarItem{isHeader: true, label: sectionLabel})
 		for _, drv := range m.drives {
 			items = append(items, sidebarItem{isDrive: true, label: drv, path: drv})
 		}
@@ -1740,9 +1809,57 @@ func (m *Model) currentSidebarItem() (sidebarItem, bool) {
 
 func (m *Model) currentSCPCommand() string {
 	if e, ok := m.currentEntry(); ok {
-		return fs.FormatSCPCommand(m.cfg.SSHHostAlias, e.Path)
+		return fs.FormatSCPCommandForEntry(m.cfg.SSHHostAlias, e.Path, e.IsDir)
 	}
-	return fs.FormatSCPCommand(m.cfg.SSHHostAlias, m.cwd)
+	return fs.FormatSCPCommandForEntry(m.cfg.SSHHostAlias, m.cwd, true)
+}
+
+func pathsEqualForOS(a, b string) bool {
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func currentMountIndex(cwd string, drives []string, isWin bool) int {
+	cleanCwd := filepath.Clean(cwd)
+	sep := string(filepath.Separator)
+	if isWin {
+		cleanCwd = strings.ToUpper(cleanCwd)
+		sep = `\`
+	}
+	bestIdx := -1
+	bestLen := -1
+	for i, drv := range drives {
+		d := filepath.Clean(drv)
+		if isWin {
+			d = strings.ToUpper(d)
+		}
+		matched := cleanCwd == d ||
+			(d == "/" && strings.HasPrefix(cleanCwd, "/")) ||
+			strings.HasPrefix(cleanCwd, d+sep) ||
+			(strings.HasSuffix(d, sep) && strings.HasPrefix(cleanCwd, d))
+		if matched && len(d) > bestLen {
+			bestLen = len(d)
+			bestIdx = i
+		}
+	}
+	return bestIdx
+}
+
+func (m *Model) touchRecentAndReloadSidebarCmd(dir string) tea.Cmd {
+	store := m.store
+	return func() tea.Msg {
+		if store == nil {
+			return sidebarLoadedMsg{}
+		}
+		_ = store.TouchRecent(dir)
+		bms, _ := store.ListBookmarks()
+		recs, _ := store.ListRecents(8)
+		return sidebarLoadedMsg{bookmarks: bms, recents: recs}
+	}
 }
 
 func (m *Model) setToast(text string, isErr bool) tea.Cmd {
@@ -1888,7 +2005,11 @@ func (m *Model) trashPathsCmd(paths []string) tea.Cmd {
 		if deleted == 0 && firstErr != nil {
 			return opDoneMsg{toast: "移入回收站失败: " + firstErr.Error(), isErr: true}
 		}
-		return opDoneMsg{toast: fmt.Sprintf("已移入回收站: %d 项", deleted), reloadDir: true}
+		toast := fmt.Sprintf("已移入回收站: %d 项", deleted)
+		if firstErr != nil {
+			toast += "（部分失败: " + firstErr.Error() + "）"
+		}
+		return opDoneMsg{toast: toast, isErr: firstErr != nil, reloadDir: true}
 	}
 }
 

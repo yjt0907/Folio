@@ -80,16 +80,28 @@ func TestModelNavigationFilterAndResponsiveViews(t *testing.T) {
 		t.Fatal("expected Esc to close modal")
 	}
 
-	// Test drive / path jump modal & shorthand resolution
+	// Test drive / path jump modal & platform-aware shorthand resolution
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{':'}})
 	if m.modal != modalGoTo {
 		t.Fatalf("expected modalGoTo, got %v", m.modal)
 	}
-	if got := resolveGoToTarget("d", `C:\Users`, []string{`C:\`, `D:\`}, 0); got != `D:\` {
-		t.Fatalf("expected D:\\, got %q", got)
+	if got := resolveGoToTargetForOS("d", `C:\Users`, []string{`C:\`, `D:\`}, 0, true); got != `D:\` {
+		t.Fatalf("expected D:\\ on Windows, got %q", got)
 	}
-	if got := resolveGoToTarget("", `C:\Users`, []string{`C:\`, `D:\`}, 1); got != `D:\` {
+	if got := resolveGoToTargetForOS("", `C:\Users`, []string{`C:\`, `D:\`}, 1, true); got != `D:\` {
 		t.Fatalf("expected selected drive D:\\, got %q", got)
+	}
+	home, herr := os.UserHomeDir()
+	if herr == nil && home != "" {
+		if got := resolveGoToTargetForOS("~", workDir, []string{"/"}, 0, false); got != home {
+			t.Fatalf("expected ~ to expand to %q on Unix, got %q", home, got)
+		}
+	}
+	if got := resolveGoToTargetForOS("d", workDir, []string{"/"}, 0, false); got != filepath.Join(workDir, "d") {
+		t.Fatalf("expected single letter d to stay relative on Unix, got %q", got)
+	}
+	if idx := currentMountIndex("/mnt/data/projects", []string{"/", "/mnt/d", "/mnt/data"}, false); idx != 2 {
+		t.Fatalf("expected longest boundary mount match index 2, got %d", idx)
 	}
 }
 
