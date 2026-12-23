@@ -3,6 +3,7 @@ package fs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -64,12 +65,17 @@ func Rename(srcPath, newName string) (string, error) {
 	if cleanSrc == dst {
 		return "", ErrSameLocation
 	}
-	// Allow case-only rename on Windows; otherwise block overwriting existing entries.
-	sameInsensitive := runtime.GOOS == "windows" && strings.EqualFold(cleanSrc, dst)
-	if !sameInsensitive {
-		if _, err := os.Lstat(dst); err == nil {
+	srcInfo, err := os.Lstat(cleanSrc)
+	if err != nil {
+		return "", err
+	}
+	// Allow case-only rename on case-insensitive filesystems (Windows, default macOS APFS).
+	if dstInfo, err := os.Lstat(dst); err == nil {
+		if !os.SameFile(srcInfo, dstInfo) {
 			return "", ErrAlreadyExists
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	if err := os.Rename(cleanSrc, dst); err != nil {
 		return "", err
@@ -79,11 +85,18 @@ func Rename(srcPath, newName string) (string, error) {
 
 // Move relocates a file, directory, or .lnk shortcut into dstDir.
 // Moving a .lnk only moves the shortcut file itself.
+// Falls back to copy-then-remove across devices/volumes only after full copy succeeds.
 func Move(srcPath, dstDir string) (string, error) {
-	cleanSrc := filepath.Clean(srcPath)
-	cleanDstDir := filepath.Clean(dstDir)
+	cleanSrc, err := filepath.Abs(filepath.Clean(srcPath))
+	if err != nil {
+		return "", err
+	}
+	cleanDstDir, err := filepath.Abs(filepath.Clean(dstDir))
+	if err != nil {
+		return "", err
+	}
 
-	info, err := os.Lstat(cleanDstDir)
+	info, err := os.Stat(cleanDstDir)
 	if err != nil {
 		return "", err
 	}
@@ -97,21 +110,135 @@ func Move(srcPath, dstDir string) (string, error) {
 		return "", err
 	}
 	if srcInfo.IsDir() {
-		rel, err := filepath.Rel(cleanSrc, cleanDstDir)
-		if err == nil && (rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))) {
+		if isSameOrDescendant(cleanSrc, cleanDstDir) {
 			return "", ErrMoveIntoSelf
 		}
 	}
 
 	dst := filepath.Join(cleanDstDir, filepath.Base(cleanSrc))
-	if cleanSrc == dst || (runtime.GOOS == "windows" && strings.EqualFold(cleanSrc, dst)) {
+	if cleanSrc == dst || ((runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.EqualFold(cleanSrc, dst)) {
 		return "", ErrSameLocation
 	}
 	if _, err := os.Lstat(dst); err == nil {
 		return "", ErrAlreadyExists
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
-	if err := os.Rename(cleanSrc, dst); err != nil {
+	if err := moveWithCrossDeviceFallback(cleanSrc, dst); err != nil {
 		return "", err
 	}
 	return dst, nil
+}
+
+func isSameOrDescendant(srcDir, dstDir string) bool {
+	s, d := srcDir, dstDir
+	if rs, err := filepath.EvalSymlinks(s); err == nil {
+		s = rs
+	}
+	if rd, err := filepath.EvalSymlinks(d); err == nil {
+		d = rd
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		s = strings.ToLower(s)
+		d = strings.ToLower(d)
+	}
+	rel, err := filepath.Rel(s, d)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func moveWithCrossDeviceFallback(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	} else if !isCrossDeviceErr(err) {
+		return err
+	}
+
+	// Cross-device fallback: copy completely before removing source.
+	if err := copyEntryRecursive(src, dst); err != nil {
+		_ = removeAllWritable(dst)
+		return err
+	}
+	return removeAllWritable(src)
+}
+
+func copyEntryRecursive(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	mode := info.Mode()
+	if mode&os.ModeSymlink != 0 {
+		target, err := os.Readlink(src)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(target, dst)
+	}
+	if mode.IsDir() {
+		// Create with owner rwx so read-only directories (e.g. 0555) can be populated first.
+		if err := os.Mkdir(dst, mode.Perm()|0o700); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := copyEntryRecursive(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+				return err
+			}
+		}
+		return os.Chmod(dst, mode.Perm())
+	}
+	if !mode.IsRegular() {
+		return fmt.Errorf("不支持跨设备移动特殊文件: %s", src)
+	}
+
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm()|0o200)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(dst, mode.Perm())
+}
+
+func removeAllWritable(path string) error {
+	err := os.RemoveAll(path)
+	if err == nil {
+		return nil
+	}
+	// Restore owner write/execute permissions on read-only dirs and retry once.
+	_ = filepath.WalkDir(path, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		} else {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 )
 
 // GetFileID returns a stable device:inode identifier on Unix filesystems so notes
@@ -62,7 +63,7 @@ func MoveToTrash(path string) error {
 		if err != nil {
 			return err
 		}
-		return moveEntryToTrash(abs, filepath.Join(trashDir, name))
+		return moveWithCrossDeviceFallback(abs, filepath.Join(trashDir, name))
 	}
 
 	trashRoot, err := xdgTrashDir()
@@ -83,7 +84,7 @@ func MoveToTrash(path string) error {
 		return err
 	}
 	dst := filepath.Join(filesDir, name)
-	if err := moveEntryToTrash(abs, dst); err != nil {
+	if err := moveWithCrossDeviceFallback(abs, dst); err != nil {
 		_ = os.Remove(infoFile)
 		return fmt.Errorf("移入回收站失败: %w", err)
 	}
@@ -170,73 +171,16 @@ func encodeTrashPath(absPath string) string {
 	return strings.Join(parts, "/")
 }
 
-func moveEntryToTrash(src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
-		return nil
-	} else if !errors.Is(err, syscall.EXDEV) {
-		return err
-	}
-
-	// Cross-device fallback: copy completely into trash before removing source.
-	if err := copyEntryRecursive(src, dst); err != nil {
-		_ = os.RemoveAll(dst)
-		return err
-	}
-	return os.RemoveAll(src)
-}
-
-func copyEntryRecursive(src, dst string) error {
-	info, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
-	mode := info.Mode()
-	if mode&os.ModeSymlink != 0 {
-		target, err := os.Readlink(src)
-		if err != nil {
-			return err
-		}
-		return os.Symlink(target, dst)
-	}
-	if mode.IsDir() {
-		if err := os.Mkdir(dst, mode.Perm()); err != nil {
-			return err
-		}
-		entries, err := os.ReadDir(src)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if err := copyEntryRecursive(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if !mode.IsRegular() {
-		return fmt.Errorf("不支持跨设备移动特殊文件: %s", src)
-	}
-
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm())
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
+func isCrossDeviceErr(err error) bool {
+	return errors.Is(err, syscall.EXDEV)
 }
 
 // OpenDefault opens a file or directory using the platform's default handler.
 func OpenDefault(path string) error {
-	clean := filepath.Clean(path)
+	clean, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return err
+	}
 	opener := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		opener = "open"
@@ -245,7 +189,12 @@ func OpenDefault(path string) error {
 	if err != nil {
 		return fmt.Errorf("未找到 %s，无法使用默认程序打开", opener)
 	}
-	return exec.Command(bin, clean).Start()
+	cmd := exec.Command(bin, clean)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // CopyToClipboard writes text via native clipboard tools when available locally,
@@ -300,15 +249,24 @@ func copyWithOSC52(text string) error {
 		return errors.New("clipboard payload exceeds OSC 52 limit")
 	}
 	seq := fmt.Sprintf("\x1b]52;c;%s\x07", encoded)
+	if os.Getenv("TMUX") != "" {
+		// DCS passthrough for tmux
+		seq = fmt.Sprintf("\x1bPtmux;\x1b%s\x1b\\", seq)
+	} else if os.Getenv("STY") != "" {
+		// DCS passthrough for GNU screen
+		seq = fmt.Sprintf("\x1bP%s\x1b\\", seq)
+	}
 
-	tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
-	if err == nil {
+	if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
 		defer tty.Close()
 		_, err = tty.WriteString(seq)
 		return err
 	}
-	_, err = os.Stderr.WriteString(seq)
-	return err
+	if term.IsTerminal(int(os.Stderr.Fd())) {
+		_, err := os.Stderr.WriteString(seq)
+		return err
+	}
+	return errors.New("no controlling terminal available for OSC 52")
 }
 
 // ListDrives returns "/" plus common mounted subdirectories on Unix systems.
@@ -333,10 +291,15 @@ func ListDrives() []string {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
 			full := filepath.Join(root, e.Name())
+			if !e.IsDir() {
+				if e.Type()&os.ModeSymlink == 0 {
+					continue
+				}
+				if info, serr := os.Stat(full); serr != nil || !info.IsDir() {
+					continue
+				}
+			}
 			if seen[full] {
 				continue
 			}

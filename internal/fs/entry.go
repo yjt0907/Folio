@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -132,6 +133,11 @@ func ReadDir(dir string, showHidden bool, sortBy string, sortAsc bool) ([]Entry,
 		}
 
 		isDir := de.IsDir()
+		if !isDir && de.Type()&os.ModeSymlink != 0 {
+			if targetInfo, serr := os.Stat(fullPath); serr == nil && targetInfo.IsDir() {
+				isDir = true
+			}
+		}
 		ext := strings.ToLower(filepath.Ext(name))
 		var linkTarget string
 		var linkExists, linkIsDir bool
@@ -283,12 +289,35 @@ func FormatTime(t time.Time) string {
 	return t.Format("2006-01")
 }
 
-// FormatSCPCommand creates a ready-to-paste scp command for pulling a file over SSH.
+// FormatSCPCommand creates a shell-safe scp command for pulling a file over SSH.
 func FormatSCPCommand(hostAlias, fullPath string) string {
+	return FormatSCPCommandForEntry(hostAlias, fullPath, false)
+}
+
+// FormatSCPCommandForEntry creates a POSIX single-quote-escaped scp command.
+// Directories automatically include -r so the pasted command works safely.
+func FormatSCPCommandForEntry(hostAlias, fullPath string, isDir bool) string {
 	alias := strings.TrimSpace(hostAlias)
 	if alias == "" {
 		alias = "<ssh-host>"
+	} else {
+		alias = strings.ReplaceAll(alias, "\n", "")
+		alias = strings.ReplaceAll(alias, "\r", "")
+		if strings.ContainsAny(alias, " \t'\"$`\\;&|()<>") {
+			alias = posixSingleQuote(alias)
+		}
 	}
-	slashPath := filepath.ToSlash(filepath.Clean(fullPath))
-	return fmt.Sprintf(`scp %s:"%s" ./`, alias, slashPath)
+	remotePath := filepath.Clean(fullPath)
+	if runtime.GOOS == "windows" {
+		remotePath = filepath.ToSlash(remotePath)
+	}
+	flag := ""
+	if isDir {
+		flag = "-r "
+	}
+	return fmt.Sprintf("scp %s%s:%s ./", flag, alias, posixSingleQuote(remotePath))
+}
+
+func posixSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

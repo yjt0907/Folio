@@ -3,13 +3,17 @@
 package fs
 
 import (
+	"encoding/base64"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/term"
 )
 
 var (
@@ -84,10 +88,30 @@ func IsHidden(path, name string) bool {
 	return attrs&windows.FILE_ATTRIBUTE_HIDDEN != 0
 }
 
+func isCrossDeviceErr(err error) bool {
+	return errors.Is(err, windows.ERROR_NOT_SAME_DEVICE)
+}
+
 // MoveToTrash sends a file or directory to the Windows Recycle Bin.
+// Refuses relative-path pitfalls and avoids silent permanent deletion on network/removable volumes.
 func MoveToTrash(path string) error {
-	clean := filepath.Clean(path)
-	utf16Path, err := syscall.UTF16FromString(clean)
+	abs, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(abs, `\\`) {
+		return fmt.Errorf("网络路径不支持安全移入回收站，已拒绝删除: %s", abs)
+	}
+	if vol := filepath.VolumeName(abs); len(vol) == 2 && vol[1] == ':' {
+		if rootPtr, rerr := windows.UTF16PtrFromString(vol + `\`); rerr == nil {
+			dt := windows.GetDriveType(rootPtr)
+			if dt == windows.DRIVE_REMOTE || dt == windows.DRIVE_REMOVABLE {
+				return fmt.Errorf("该驱动器（网络/可移动盘）不支持安全移入回收站，已拒绝删除: %s", abs)
+			}
+		}
+	}
+
+	utf16Path, err := syscall.UTF16FromString(abs)
 	if err != nil {
 		return err
 	}
@@ -95,16 +119,17 @@ func MoveToTrash(path string) error {
 	utf16Path = append(utf16Path, 0)
 
 	const (
-		foDelete          = 0x0003
-		fofSilent         = 0x0004
-		fofNoConfirmation = 0x0010
-		fofAllowUndo      = 0x0040
-		fofNoErrorUI      = 0x0400
+		foDelete           = 0x0003
+		fofSilent          = 0x0004
+		fofNoConfirmation  = 0x0010
+		fofAllowUndo       = 0x0040
+		fofNoErrorUI       = 0x0400
+		fofWantNukeWarning = 0x4000
 	)
 	op := shFileOpStruct{
 		wFunc:  foDelete,
 		pFrom:  &utf16Path[0],
-		fFlags: fofAllowUndo | fofNoConfirmation | fofSilent | fofNoErrorUI,
+		fFlags: fofAllowUndo | fofNoConfirmation | fofSilent | fofNoErrorUI | fofWantNukeWarning,
 	}
 	ret, _, _ := procSHFileOperation.Call(uintptr(unsafe.Pointer(&op)))
 	if ret != 0 {
@@ -140,8 +165,31 @@ func OpenDefault(path string) error {
 	return nil
 }
 
-// CopyToClipboard writes UTF-16 text directly to the Windows clipboard without spawning subprocesses.
+// CopyToClipboard writes UTF-16 text directly to the Windows clipboard locally,
+// or uses OSC 52 when running inside an SSH session.
 func CopyToClipboard(text string) error {
+	if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_TTY") != "" {
+		encoded := base64.StdEncoding.EncodeToString([]byte(text))
+		if len(encoded) > 100000 {
+			return errors.New("clipboard payload exceeds OSC 52 limit")
+		}
+		seq := fmt.Sprintf("\x1b]52;c;%s\x07", encoded)
+		if os.Getenv("TMUX") != "" {
+			seq = fmt.Sprintf("\x1bPtmux;\x1b%s\x1b\\", seq)
+		} else if os.Getenv("STY") != "" {
+			seq = fmt.Sprintf("\x1bP%s\x1b\\", seq)
+		}
+		if term.IsTerminal(int(os.Stdout.Fd())) {
+			_, err := os.Stdout.WriteString(seq)
+			return err
+		}
+		if term.IsTerminal(int(os.Stderr.Fd())) {
+			_, err := os.Stderr.WriteString(seq)
+			return err
+		}
+		return errors.New("无法在当前 SSH 会话发送 OSC 52 剪贴板序列")
+	}
+
 	const (
 		cfUnicodeText = 13
 		gmemMoveable  = 0x0002

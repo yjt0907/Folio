@@ -74,16 +74,38 @@ func TestDirectoryOpsAndFilter(t *testing.T) {
 func TestFormatSCPCommand(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		got := FormatSCPCommand("my-pc", `D:\work\report.pdf`)
-		want := `scp my-pc:"D:/work/report.pdf" ./`
+		want := `scp my-pc:'D:/work/report.pdf' ./`
 		if got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
+		gotDir := FormatSCPCommandForEntry("my-pc", `D:\work\it's dir`, true)
+		wantDir := `scp -r my-pc:'D:/work/it'\''s dir' ./`
+		if gotDir != wantDir {
+			t.Fatalf("got %q, want %q", gotDir, wantDir)
+		}
 		return
 	}
-	got := FormatSCPCommand("my-host", "/home/demo/report.pdf")
-	want := `scp my-host:"/home/demo/report.pdf" ./`
+	got := FormatSCPCommand("my-host", "/home/demo/$(id).txt")
+	want := `scp my-host:'/home/demo/$(id).txt' ./`
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+	gotDir := FormatSCPCommandForEntry("my-host", "/home/demo/it's dir", true)
+	wantDir := `scp -r my-host:'/home/demo/it'\''s dir' ./`
+	if gotDir != wantDir {
+		t.Fatalf("got %q, want %q", gotDir, wantDir)
+	}
+}
+
+func TestMoveRejectsDoubleDotChildName(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	child := filepath.Join(src, "..hidden")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Move(src, child); err == nil {
+		t.Fatal("expected Move into ..hidden descendant to fail")
 	}
 }
 

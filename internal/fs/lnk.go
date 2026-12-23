@@ -2,16 +2,24 @@ package fs
 
 import (
 	"encoding/binary"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf16"
 )
 
+const maxLnkReadBytes = 64 * 1024
+
 // ResolveLnk parses a Windows Shell Link (.lnk) binary file in pure Go without
 // invoking PowerShell or COM, returning the resolved target path, existence, and dir flag.
 func ResolveLnk(lnkPath string) (target string, exists bool, isDir bool) {
-	data, err := os.ReadFile(lnkPath)
+	f, err := os.Open(lnkPath)
+	if err != nil {
+		return "", false, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxLnkReadBytes))
 	if err != nil || len(data) < 0x4C {
 		return "", false, false
 	}

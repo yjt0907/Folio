@@ -128,3 +128,54 @@ func TestUnixValidateNameAndCaseSensitivity(t *testing.T) {
 		t.Fatal("unexpected IsHidden result on Unix")
 	}
 }
+
+func TestUnixSymlinkDirAndReadOnlyCopyRemove(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.Mkdir(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ReadDir(root, false, "name", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundLink := false
+	for _, e := range entries {
+		if e.Name == "link" {
+			foundLink = true
+			if !e.IsDir || e.Kind != KindDir {
+				t.Fatalf("expected symlink-to-dir to be classified as dir, got %+v", e)
+			}
+		}
+	}
+	if !foundLink {
+		t.Fatal("expected symlink entry in ReadDir")
+	}
+
+	// Copy & remove read-only directory tree.
+	roSrc := filepath.Join(root, "ro_src")
+	if err := os.Mkdir(roSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roSrc, "a.txt"), []byte("data"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roSrc, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	roDst := filepath.Join(root, "ro_dst")
+	if err := copyEntryRecursive(roSrc, roDst); err != nil {
+		_ = removeAllWritable(roSrc)
+		t.Fatalf("copyEntryRecursive read-only dir failed: %v", err)
+	}
+	if err := removeAllWritable(roSrc); err != nil {
+		t.Fatalf("removeAllWritable roSrc failed: %v", err)
+	}
+	if err := removeAllWritable(roDst); err != nil {
+		t.Fatalf("removeAllWritable roDst failed: %v", err)
+	}
+}
