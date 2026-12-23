@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -39,10 +40,11 @@ type Store struct {
 
 // Open opens (and migrates if needed) the SQLite store at dbPath.
 func Open(dbPath string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	dsn := dbPath + "?_pragma=busy_timeout(3000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -65,9 +67,9 @@ func (s *Store) Close() error {
 
 func initSchema(db *sql.DB) error {
 	stmts := []string{
+		`PRAGMA busy_timeout=3000;`,
 		`PRAGMA journal_mode=WAL;`,
 		`PRAGMA foreign_keys=ON;`,
-		`PRAGMA busy_timeout=3000;`,
 		`CREATE TABLE IF NOT EXISTS notes (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			file_id TEXT UNIQUE NOT NULL,
@@ -96,13 +98,18 @@ func initSchema(db *sql.DB) error {
 	return nil
 }
 
-func normalizeKeyPath(p string) string {
-	return strings.ToLower(filepath.Clean(p))
+// NormalizeKeyPath returns the canonical path lookup key for the current OS.
+func NormalizeKeyPath(p string) string {
+	clean := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
 }
 
 // GetNote fetches a note by stable fileID first, falling back to normalized path.
 func (s *Store) GetNote(fileID, path string) (*Note, error) {
-	normPath := normalizeKeyPath(path)
+	normPath := NormalizeKeyPath(path)
 
 	if fileID != "" {
 		n, err := s.queryNote(`SELECT file_id, last_path, content, updated_at FROM notes WHERE file_id = ?`, fileID)
@@ -124,6 +131,11 @@ func (s *Store) GetNote(fileID, path string) (*Note, error) {
 			return nil, err
 		}
 		if n != nil {
+			if fileID != "" && n.FileID != fileID {
+				if _, uerr := s.db.Exec(`UPDATE notes SET file_id = ? WHERE file_id = ?`, fileID, n.FileID); uerr == nil {
+					n.FileID = fileID
+				}
+			}
 			return n, nil
 		}
 	}
@@ -146,7 +158,7 @@ func (s *Store) queryNote(query string, arg any) (*Note, error) {
 
 // SetNote saves or updates a note. If content is blank, the note is deleted.
 func (s *Store) SetNote(fileID, path, content string) error {
-	normPath := normalizeKeyPath(path)
+	normPath := NormalizeKeyPath(path)
 	key := fileID
 	if key == "" {
 		key = "path:" + normPath
@@ -222,12 +234,21 @@ func (s *Store) ListBookmarks() ([]Bookmark, error) {
 func (s *Store) ToggleBookmark(path string) (bool, error) {
 	clean := filepath.Clean(path)
 	var exists int
-	err := s.db.QueryRow(`SELECT COUNT(1) FROM bookmarks WHERE lower(path) = lower(?)`, clean).Scan(&exists)
+	var err error
+	if runtime.GOOS == "windows" {
+		err = s.db.QueryRow(`SELECT COUNT(1) FROM bookmarks WHERE lower(path) = lower(?)`, clean).Scan(&exists)
+	} else {
+		err = s.db.QueryRow(`SELECT COUNT(1) FROM bookmarks WHERE path = ?`, clean).Scan(&exists)
+	}
 	if err != nil {
 		return false, err
 	}
 	if exists > 0 {
-		_, err = s.db.Exec(`DELETE FROM bookmarks WHERE lower(path) = lower(?)`, clean)
+		if runtime.GOOS == "windows" {
+			_, err = s.db.Exec(`DELETE FROM bookmarks WHERE lower(path) = lower(?)`, clean)
+		} else {
+			_, err = s.db.Exec(`DELETE FROM bookmarks WHERE path = ?`, clean)
+		}
 		return false, err
 	}
 
@@ -244,13 +265,21 @@ func (s *Store) ToggleBookmark(path string) (bool, error) {
 
 // RemoveBookmark removes a bookmark by path.
 func (s *Store) RemoveBookmark(path string) error {
-	_, err := s.db.Exec(`DELETE FROM bookmarks WHERE lower(path) = lower(?)`, filepath.Clean(path))
+	clean := filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		_, err := s.db.Exec(`DELETE FROM bookmarks WHERE lower(path) = lower(?)`, clean)
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM bookmarks WHERE path = ?`, clean)
 	return err
 }
 
 // TouchRecent records a visited directory and trims history to the latest 15 entries.
 func (s *Store) TouchRecent(path string) error {
 	clean := filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		_, _ = s.db.Exec(`DELETE FROM recents WHERE lower(path) = lower(?) AND path <> ?`, clean, clean)
+	}
 	now := time.Now().Unix()
 	_, err := s.db.Exec(`
 		INSERT INTO recents (path, visited_at) VALUES (?, ?)

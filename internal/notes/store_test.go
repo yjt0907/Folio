@@ -6,19 +6,22 @@ import (
 )
 
 func TestNotesTrackAcrossRenameViaFileID(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "folio.db")
+	base := t.TempDir()
+	dbPath := filepath.Join(base, "folio.db")
 	store, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
 	defer store.Close()
 
-	if err := store.SetNote("vol1:42", `C:\demo\old.txt`, "Important design doc"); err != nil {
+	oldPath := filepath.Join(base, "old.txt")
+	newPath := filepath.Join(base, "renamed.txt")
+	if err := store.SetNote("vol1:42", oldPath, "Important design doc"); err != nil {
 		t.Fatalf("SetNote failed: %v", err)
 	}
 
 	// Simulate rename: same FileID, new path.
-	got, err := store.GetNote("vol1:42", `C:\demo\renamed.txt`)
+	got, err := store.GetNote("vol1:42", newPath)
 	if err != nil {
 		t.Fatalf("GetNote failed: %v", err)
 	}
@@ -27,24 +30,28 @@ func TestNotesTrackAcrossRenameViaFileID(t *testing.T) {
 	}
 
 	// Clearing content deletes note.
-	if err := store.SetNote("vol1:42", `C:\demo\renamed.txt`, "   "); err != nil {
+	if err := store.SetNote("vol1:42", newPath, "   "); err != nil {
 		t.Fatalf("Clear note failed: %v", err)
 	}
-	got, err = store.GetNote("vol1:42", `C:\demo\renamed.txt`)
+	got, err = store.GetNote("vol1:42", newPath)
 	if err != nil || got != nil {
 		t.Fatalf("expected deleted note, got %+v err=%v", got, err)
 	}
 }
 
 func TestBookmarksAndRecents(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "folio.db")
+	base := t.TempDir()
+	dbPath := filepath.Join(base, "folio.db")
 	store, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
 	defer store.Close()
 
-	added, err := store.ToggleBookmark(`C:\workspace\alpha`)
+	alpha := filepath.Join(base, "workspace", "alpha")
+	beta := filepath.Join(base, "workspace", "beta")
+
+	added, err := store.ToggleBookmark(alpha)
 	if err != nil || !added {
 		t.Fatalf("ToggleBookmark add failed: added=%v err=%v", added, err)
 	}
@@ -53,12 +60,12 @@ func TestBookmarksAndRecents(t *testing.T) {
 		t.Fatalf("unexpected bookmarks: %+v err=%v", list, err)
 	}
 
-	added, err = store.ToggleBookmark(`C:\workspace\alpha`)
+	added, err = store.ToggleBookmark(alpha)
 	if err != nil || added {
 		t.Fatalf("ToggleBookmark remove failed: added=%v err=%v", added, err)
 	}
 
-	if err := store.TouchRecent(`C:\workspace\beta`); err != nil {
+	if err := store.TouchRecent(beta); err != nil {
 		t.Fatalf("TouchRecent failed: %v", err)
 	}
 	recents, err := store.ListRecents(5)

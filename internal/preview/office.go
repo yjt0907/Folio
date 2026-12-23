@@ -7,8 +7,15 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yjt0907/Folio/internal/fs"
+)
+
+const (
+	maxOfficeXMLBytes      = 4 * 1024 * 1024
+	maxSharedStringEntries = 100000
+	maxOfficePreviewBytes  = 24 * 1024
 )
 
 func previewOffice(entry fs.Entry, res Result) Result {
@@ -34,8 +41,8 @@ func previewOffice(entry fs.Entry, res Result) Result {
 		res.Notice = "未提取到纯文本内容（本机按 o 打开，SSH 按 c 复制 scp 命令）"
 		return res
 	}
-	if len(text) > 24*1024 {
-		text = text[:24*1024] + "\n... (内容过长已截断)"
+	if len(text) > maxOfficePreviewBytes {
+		text = truncateUTF8(text, maxOfficePreviewBytes) + "\n... (内容过长已截断)"
 	}
 	res.Body = text
 	res.CanReadFullscreen = true
@@ -54,7 +61,7 @@ func extractDocx(zr *zip.Reader) string {
 	}
 	defer rc.Close()
 
-	dec := xml.NewDecoder(rc)
+	dec := xml.NewDecoder(io.LimitReader(rc, maxOfficeXMLBytes))
 	var b strings.Builder
 	var inText bool
 	for {
@@ -143,7 +150,7 @@ func extractXlsx(zr *zip.Reader) string {
 	}
 	defer rc.Close()
 
-	dec := xml.NewDecoder(rc)
+	dec := xml.NewDecoder(io.LimitReader(rc, maxOfficeXMLBytes))
 	var rows []string
 	var curRow []string
 	var cellType string
@@ -206,7 +213,7 @@ func extractXlsx(zr *zip.Reader) string {
 }
 
 func extractSharedStrings(r io.Reader) []string {
-	dec := xml.NewDecoder(r)
+	dec := xml.NewDecoder(io.LimitReader(r, maxOfficeXMLBytes))
 	var out []string
 	var inSI, inT bool
 	var buf strings.Builder
@@ -232,9 +239,12 @@ func extractSharedStrings(r io.Reader) []string {
 			} else if t.Name.Local == "si" {
 				inSI = false
 				out = append(out, buf.String())
+				if len(out) >= maxSharedStringEntries {
+					return out
+				}
 			}
 		case xml.CharData:
-			if inT {
+			if inT && buf.Len() < 8192 {
 				buf.Write(t)
 			}
 		}
@@ -243,7 +253,7 @@ func extractSharedStrings(r io.Reader) []string {
 }
 
 func extractXMLTagText(r io.Reader, tag string) string {
-	dec := xml.NewDecoder(r)
+	dec := xml.NewDecoder(io.LimitReader(r, maxOfficeXMLBytes))
 	var b strings.Builder
 	var inTag bool
 	for {
@@ -269,8 +279,22 @@ func extractXMLTagText(r io.Reader, tag string) string {
 				b.Write(t)
 			}
 		}
+		if b.Len() > 32*1024 {
+			break
+		}
 	}
 	return cleanExtractedText(b.String())
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 func findZipFile(zr *zip.Reader, name string) *zip.File {

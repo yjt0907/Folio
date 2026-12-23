@@ -382,6 +382,7 @@ func previewArchive(entry fs.Entry, res Result) Result {
 		tr := tar.NewReader(gz)
 		var lines []string
 		count := 0
+		truncated := false
 		for {
 			hdr, err := tr.Next()
 			if err == io.EOF {
@@ -397,11 +398,16 @@ func previewArchive(entry fs.Entry, res Result) Result {
 				} else {
 					lines = append(lines, fmt.Sprintf("· %-36s %s", hdr.Name, fs.FormatSize(hdr.Size)))
 				}
+			} else {
+				truncated = true
+				break
 			}
 		}
-		res.MetaLines = append(res.MetaLines, fmt.Sprintf("条目: %d 项", count))
-		if count > len(lines) {
-			lines = append(lines, fmt.Sprintf("... 另有 %d 项", count-len(lines)))
+		if truncated {
+			res.MetaLines = append(res.MetaLines, "条目: 120+ 项")
+			lines = append(lines, "... (仅展示前 120 项)")
+		} else {
+			res.MetaLines = append(res.MetaLines, fmt.Sprintf("条目: %d 项", count))
 		}
 		res.Body = strings.Join(lines, "\n")
 		res.CanReadFullscreen = true
